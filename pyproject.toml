@@ -1,0 +1,45 @@
+[project]
+name = "physical-ai-contracts"
+description = "Metadata checks for Physical AI artifacts"
+readme = "README.md"
+requires-python = ">=3.11"
+license = "Apache-2.0"
+license-files = ["LICENSE"]
+dynamic = ["version"]
+dependencies = []
+
+[project.scripts]
+paitool = "physical_ai_contracts._cli:main"
+
+[project.optional-dependencies]
+model-card = ["PyYAML>=6.0.1"]
+stats = ["safetensors>=0.5"]
+hf = ["huggingface-hub>=1.16,<2", "PyYAML>=6.0.1", "safetensors>=0.5"]
+
+[dependency-groups]
+dev = ["pip-audit", "pytest", "pytest-cov", "ruff"]
+
+[build-system]
+requires = ["hatchling==1.33.0", "uv-dynamic-versioning==0.14.1"]
+build-backend = "hatchling.build"
+
+[tool.hatch.version]
+source = "uv-dynamic-versioning"
+
+[tool.uv-dynamic-versioning]
+vcs = "git"
+style = "pep440"
+commit-prefix = "g"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/physical_ai_contracts"]
+
+[tool.hatch.build.targets.sdist]
+include = ["/src/physical_ai_contracts", "/pyproject.toml", "/README.md", "/LICENSE"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "--cov=physical_ai_contracts --cov-report=term-missing"
+
+[tool.ruff]
+include = ["src/**/*.py", "tests/**/*.py"]

@@ -1,0 +1,64 @@
+{
+    "type": "act",
+    "n_obs_steps": 1,
+    "input_features": {
+        "observation.state": {
+            "type": "STATE",
+            "shape": [
+                2
+            ]
+        },
+        "observation.environment_state": {
+            "type": "ENV",
+            "shape": [
+                2
+            ]
+        }
+    },
+    "output_features": {
+        "action": {
+            "type": "ACTION",
+            "shape": [
+                1
+            ]
+        }
+    },
+    "device": "cpu",
+    "dtype": null,
+    "use_amp": false,
+    "use_peft": false,
+    "push_to_hub": true,
+    "repo_id": null,
+    "private": null,
+    "tags": null,
+    "license": null,
+    "pretrained_path": ".scratch/ticket-05-capture/base",
+    "pretrained_revision": null,
+    "chunk_size": 2,
+    "n_action_steps": 2,
+    "normalization_mapping": {
+        "VISUAL": "MEAN_STD",
+        "STATE": "MEAN_STD",
+        "ACTION": "MEAN_STD"
+    },
+    "vision_backbone": "resnet18",
+    "pretrained_backbone_weights": null,
+    "replace_final_stride_with_dilation": 0,
+    "pre_norm": false,
+    "dim_model": 4,
+    "n_heads": 1,
+    "dim_feedforward": 8,
+    "feedforward_activation": "relu",
+    "n_encoder_layers": 1,
+    "n_decoder_layers": 1,
+    "use_vae": false,
+    "latent_dim": 2,
+    "n_vae_encoder_layers": 4,
+    "temporal_ensemble_coeff": null,
+    "dropout": 0.0,
+    "kl_weight": 10.0,
+    "optimizer_lr": 1e-05,
+    "optimizer_weight_decay": 0.0001,
+    "optimizer_lr_backbone": 1e-05,
+    "optimizer_fused": null
+}

@@ -1,0 +1,182 @@
+{
+  "source": "https://huggingface.co/api/models/lerobot/act_aloha_sim_transfer_cube_human/revision/27aff44aa5fdde6442ecfbb38cfa41d6a8edbd4f?blobs=true",
+  "revision": "27aff44aa5fdde6442ecfbb38cfa41d6a8edbd4f",
+  "paths": [
+    ".gitattributes",
+    "README.md",
+    "config.json",
+    "demo.gif",
+    "eval_info.json",
+    "model.safetensors",
+    "policy_postprocessor.json",
+    "policy_postprocessor_step_0_unnormalizer_processor.safetensors",
+    "policy_preprocessor.json",
+    "policy_preprocessor_step_3_normalizer_processor.safetensors",
+    "train_config.json",
+    "training_curves.png"
+  ],
+  "documents": {
+    "config.json": {
+      "type": "act",
+      "n_obs_steps": 1,
+      "input_features": {
+        "observation.images.top": {
+          "type": "VISUAL",
+          "shape": [
+            3,
+            480,
+            640
+          ]
+        },
+        "observation.state": {
+          "type": "STATE",
+          "shape": [
+            14
+          ]
+        }
+      },
+      "output_features": {
+        "action": {
+          "type": "ACTION",
+          "shape": [
+            14
+          ]
+        }
+      },
+      "device": "cuda",
+      "use_amp": false,
+      "push_to_hub": true,
+      "repo_id": null,
+      "private": null,
+      "tags": null,
+      "license": null,
+      "pretrained_path": null,
+      "chunk_size": 100,
+      "n_action_steps": 100,
+      "normalization_mapping": {
+        "VISUAL": "MEAN_STD",
+        "STATE": "MEAN_STD",
+        "ACTION": "MEAN_STD"
+      },
+      "vision_backbone": "resnet18",
+      "pretrained_backbone_weights": "ResNet18_Weights.IMAGENET1K_V1",
+      "replace_final_stride_with_dilation": false,
+      "pre_norm": false,
+      "dim_model": 512,
+      "n_heads": 8,
+      "dim_feedforward": 3200,
+      "feedforward_activation": "relu",
+      "n_encoder_layers": 4,
+      "n_decoder_layers": 1,
+      "use_vae": true,
+      "latent_dim": 32,
+      "n_vae_encoder_layers": 4,
+      "temporal_ensemble_coeff": null,
+      "dropout": 0.1,
+      "kl_weight": 10.0,
+      "optimizer_lr": 1e-05,
+      "optimizer_weight_decay": 0.0001,
+      "optimizer_lr_backbone": 1e-05
+    },
+    "policy_preprocessor.json": {
+      "name": "policy_preprocessor",
+      "steps": [
+        {
+          "registry_name": "rename_observations_processor",
+          "config": {
+            "rename_map": {}
+          }
+        },
+        {
+          "registry_name": "to_batch_processor",
+          "config": {}
+        },
+        {
+          "registry_name": "device_processor",
+          "config": {
+            "device": "cpu",
+            "float_dtype": null
+          }
+        },
+        {
+          "registry_name": "normalizer_processor",
+          "config": {
+            "eps": 1e-08,
+            "features": {
+              "observation.images.top": {
+                "type": "VISUAL",
+                "shape": [
+                  3,
+                  480,
+                  640
+                ]
+              },
+              "observation.state": {
+                "type": "STATE",
+                "shape": [
+                  14
+                ]
+              },
+              "action": {
+                "type": "ACTION",
+                "shape": [
+                  14
+                ]
+              }
+            },
+            "norm_map": {
+              "VISUAL": "MEAN_STD",
+              "STATE": "MEAN_STD",
+              "ACTION": "MEAN_STD"
+            }
+          },
+          "state_file": "policy_preprocessor_step_3_normalizer_processor.safetensors"
+        }
+      ]
+    },
+    "policy_postprocessor.json": {
+      "name": "policy_postprocessor",
+      "steps": [
+        {
+          "registry_name": "unnormalizer_processor",
+          "config": {
+            "eps": 1e-08,
+            "features": {
+              "action": {
+                "type": "ACTION",
+                "shape": [
+                  14
+                ]
+              }
+            },
+            "norm_map": {
+              "VISUAL": "MEAN_STD",
+              "STATE": "MEAN_STD",
+              "ACTION": "MEAN_STD"
+            }
+          },
+          "state_file": "policy_postprocessor_step_0_unnormalizer_processor.safetensors"
+        },
+        {
+          "registry_name": "device_processor",
+          "config": {
+            "device": "cpu",
+            "float_dtype": null
+          }
+        }
+      ]
+    },
+    "train_config.json": {
+      "policy": {},
+      "dataset": {
+        "repo_id": "lerobot/aloha_sim_transfer_cube_human"
+      }
+    }
+  },
+  "card": {
+    "datasets": [
+      "lerobot/aloha_sim_transfer_cube_human"
+    ]
+  },
+  "published_weight_sha256": "6fe4fbeb8d5f9c5bf4a865c2d2385f67364816b197683757e580bc66a52aa7a2"
+}
