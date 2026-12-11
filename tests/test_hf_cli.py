@@ -558,8 +558,8 @@ def test_lineage_tree_walks_bases_and_keeps_declared_and_inspected_revisions_sep
 def test_lineage_tree_attributes_card_alias_and_shortens_access_error(
     hub_repos, capsys, monkeypatch, status_code
 ):
-    from httpx import Request, Response
     from huggingface_hub.errors import HfHubHTTPError
+    from huggingface_hub.utils import httpx
 
     repositories, _ = hub_repos
     repositories["model", "org/model"] = (
@@ -580,9 +580,11 @@ def test_lineage_tree_attributes_card_alias_and_shortens_access_error(
 
     def repo_info(self, repo_id, **kwargs):
         if repo_id == "org/gated":
-            request = Request("GET", "https://huggingface.co/api/models/org/gated")
+            request = httpx.Request(
+                "GET", "https://huggingface.co/api/models/org/gated"
+            )
             raise HfHubHTTPError(
-                "Access denied", response=Response(status_code, request=request)
+                "Access denied", response=httpx.Response(status_code, request=request)
             )
         info = old_info(self, repo_id, **kwargs)
         info.id = "org/parent" if repo_id == "org/card-alias" else repo_id
