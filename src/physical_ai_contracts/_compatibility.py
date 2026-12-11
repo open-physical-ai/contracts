@@ -1,0 +1,1092 @@
+"""Metadata-only compatibility checks across artifacts and consumer targets."""
+
+import re
+from collections import Counter
+from collections.abc import Collection, Mapping
+from string import Formatter
+from struct import error as StructError
+from struct import pack
+from typing import cast
+
+from ._evaluation import VLA_EVAL_TARGETS, check_vla_eval
+from ._evidence import ArtifactEvidence, EvidenceView, classify_presence
+from ._lerobot import (
+    _ACTION_MODES,
+    _describe_consumer_contract,
+    _describe_native_metadata,
+    _read_native_metadata,
+    _read_processor_metadata,
+)
+from ._pi05 import (
+    _LIBERO_CAMERAS,
+    _PAD_PREFIX,
+    _PAD_SLOT,
+    _libero_padding,
+    _padding_finding,
+)
+from ._report import CheckResult, Finding, combine_statuses
+from ._resolve import _is_uri, resolve_artifact, with_sources
+from .reports import ActionMode, ArtifactInput, CompatibilityReport
+
+_TRAINER_PIN = "410c095eacc0011d998a73383eb94abed2715af0"
+_TRAINER_CANONICAL = "lerobot-train@v0.7.0"
+_TRAINER_TARGETS = frozenset(
+    {
+        "lerobot-train@v0.7.0",
+        "lerobot-train@0.7.0",
+        f"lerobot-train@{_TRAINER_PIN}",
+    }
+)
+_TRAINER_OPTIONS = frozenset({"load_mode", "checkpoint_path"})
+_HF_DATASET_URI = re.compile(
+    r"^hf://datasets/([a-zA-Z0-9_.-]+/[a-zA-Z0-9_.-]+)@([0-9a-f]{40})$"
+)
+_HF_MODEL_URI = re.compile(
+    r"^hf://models/([a-zA-Z0-9_.-]+/[a-zA-Z0-9_.-]+)@([0-9a-f]{40})$"
+)
+_LIBERO = "HuggingFaceVLA/libero"
+_LIBERO_MAP = {
+    "observation.images.image": "observation.images.base_0_rgb",
+    "observation.images.image2": "observation.images.left_wrist_0_rgb",
+}
+_RIGHT_SLOT = "observation.images.right_wrist_0_rgb"
+_PI_SLOTS = {*_LIBERO_MAP.values(), _RIGHT_SLOT}
+_CHECKPOINT_FILES = (
+    "model.safetensors",
+    "policy_preprocessor.json",
+    "policy_postprocessor.json",
+)
+
+
+def _mapping_problem(mapping, cameras, slots, dataset_keys, *, allow_right_waiver):
+    unknown_sources = mapping.keys() - cameras
+    unknown_targets = set(mapping.values()) - slots
+    if unknown_sources or unknown_targets:
+        return f"Undeclared camera sources {sorted(unknown_sources)} or targets {sorted(unknown_targets)}."
+    effective = {key: mapping.get(key, key) for key in dataset_keys}
+    collisions = sorted(
+        key for key, count in Counter(effective.values()).items() if count > 1
+    )
+    if collisions:
+        return f"Multiple features would use the same keys: {collisions}."
+    destinations = {effective[key] for key in cameras}
+    missing = slots - destinations
+    unmapped = destinations - slots
+    if allow_right_waiver and slots == _PI_SLOTS:
+        # The Pi05 LIBERO profile allows the unused right view. At _TRAINER_PIN,
+        # PI05Policy._preprocess_images adds a zero mask per missing image key.
+        missing.discard(_RIGHT_SLOT)
+    if missing or unmapped or (slots and not destinations):
+        return f"Missing checkpoint slots {sorted(missing)}; unmapped cameras {sorted(unmapped)}."
+    return None
+
+
+def _valid_v3_data_path(template):
+    if not isinstance(template, str) or not template:
+        return False
+    try:
+        for _, field, spec, conversion in Formatter().parse(template):
+            if field is None:
+                continue
+            if (
+                field not in {"chunk_index", "file_index"}
+                or conversion is not None
+                or spec is None
+                or len(spec) > 3
+            ):
+                return False
+            format(0, spec)
+    except ValueError:
+        return False
+    return True
+
+
+def _compare_summaries(before, after):
+    comparison = {}
+    for name in sorted(before.keys() & after.keys()):
+        left, right = before[name], after[name]
+        matches, differences = [], []
+        for key in sorted(left["values"].keys() & right["values"].keys()):
+            a, b = left["values"][key], right["values"][key]
+            if len(a) != len(b):
+                continue
+            dtype = left["precision"].get(key, "d")
+            try:
+                equal = pack(f"<{len(a)}{dtype}", *a) == pack(f"<{len(b)}{dtype}", *b)
+            except (ValueError, OverflowError, StructError):
+                equal = False
+            (matches if equal else differences).append(key)
+        if matches or differences:
+            comparison[name] = {
+                "matching": matches,
+                "different": differences,
+                "checkpoint_source": left["source"],
+                "dataset_source": right["source"],
+            }
+    return comparison
+
+
+def _training_history(base, data, repo_id, revision, comparison):
+    claims = [c for c in base["lineage"] if c["relationship"] == "training_dataset"]
+    ids = {c["locator"] for c in claims}
+    matching = repo_id is not None and repo_id in ids
+
+    def is_pin(value):
+        return bool(
+            value
+            and len(value) == 40
+            and all(c in "0123456789abcdef" for c in value.lower())
+        )
+
+    pins = {
+        c["revision"].lower()
+        for c in claims
+        if repo_id is not None and c["locator"] == repo_id and is_pin(c["revision"])
+    }
+    pin_match = is_pin(revision) and pins == {revision.lower()}
+    pin_conflict = is_pin(revision) and bool(pins - {revision.lower()})
+    stats_agree = all(
+        {"count", "mean", "std"} <= set(comparison.get(name, {}).get("matching", ()))
+        and not comparison[name]["different"]
+        for name in ("observation.state", "action")
+    )
+    original = {f["name"]: f["shape"] for f in base["features"]}
+    layout = {
+        f["name"]: "same_shape"
+        if original[f["name"]] == f["shape"]
+        else "different_shape"
+        for f in data["features"]
+        if f["name"] in {"observation.state", "action"}
+        and f["name"] in original
+        and original[f["name"]]
+        and f["shape"]
+    }
+    if pin_conflict or (repo_id is not None and ids and not matching):
+        status, summary = (
+            "conflicting",
+            "The supplied dataset differs from the recorded dataset ID or revision.",
+        )
+    elif matching or stats_agree:
+        status = "consistent"
+        summary = (
+            "Consistent with the declared dataset"
+            if matching
+            else "Stored summaries are consistent with the supplied dataset"
+        )
+        if stats_agree:
+            summary += "; state and action stats match"
+        summary += (
+            "; matching revision declared (training history unverified)."
+            if pin_match
+            else "; training revision unverified."
+        )
+    else:
+        status, summary = (
+            "insufficient_evidence",
+            "No matching dataset declaration or comparable state and action summaries.",
+        )
+    return {
+        "status": status,
+        "summary": summary,
+        "dataset_declarations": claims,
+        "feature_layout": layout,
+        "stats": comparison,
+        "revision_match_declared": pin_match,
+    }
+
+
+def _action_mode(report):
+    return next(
+        (
+            feature.get("semantics", {}).get("action_mode")
+            for feature in report["features"]
+            if feature["name"] == "action" and feature["role"] in {"output", "column"}
+        ),
+        None,
+    )
+
+
+def _preserves_dataset_mode(evidence, config, mode):
+    """Recognize only pinned Pi05 processor paths whose action mode we can trace."""
+    pre = _read_processor_metadata(evidence, "policy_preprocessor.json")
+    post = _read_processor_metadata(evidence, "policy_postprocessor.json")
+    if (
+        pre.findings
+        or post.findings
+        or pre.steps is None
+        or post.steps is None
+        or config.get("recipe") is not None
+    ):
+        return False
+    relative, absolute = "relative_actions_processor", "absolute_actions_processor"
+    allowed_pre = {
+        "rename_observations_processor",
+        "to_batch_processor",
+        "device_processor",
+        "normalizer_processor",
+        "pi05_prepare_state_tokenizer_processor_step",
+        "tokenizer_processor",
+        relative,
+    }
+    allowed_post = {"device_processor", "unnormalizer_processor", absolute}
+    if any(
+        not isinstance(s, dict)
+        or not isinstance(s.get("config", {}), dict)
+        or not isinstance(s.get("registry_name"), str)
+        or s["registry_name"] not in allowed
+        for steps, allowed in ((pre.steps, allowed_pre), (post.steps, allowed_post))
+        for s in steps
+    ):
+        return False
+    if config.get("use_relative_actions") is True:
+        before = [s["registry_name"] for s in pre.steps]
+        after = [s["registry_name"] for s in post.steps]
+        return (
+            mode == "absolute"
+            and before.count(relative) == after.count(absolute) == 1
+            and before.count("normalizer_processor")
+            == after.count("unnormalizer_processor")
+            == 1
+            and before.index(relative) < before.index("normalizer_processor")
+            and after.index("unnormalizer_processor") < after.index(absolute)
+        )
+    return all(
+        step.get("config", {}).get("enabled", False) is False
+        for steps, tag in ((pre.steps, relative), (post.steps, absolute))
+        for step in steps
+        if step["registry_name"] == tag
+    )
+
+
+def _action_preservation(base_report, dataset_report, evidence, native, status):
+    before, recorded = _action_mode(base_report), _action_mode(dataset_report)
+    after = None
+    if (
+        status == "pass"
+        and base_report.get("policy_type") == "pi05"
+        and recorded
+        and not recorded["inferred"]
+        and _preserves_dataset_mode(evidence, native.data or {}, recorded["value"])
+    ):
+        after = {
+            **recorded,
+            "source": "pinned LeRobot weights-start: dataset action and effective processors",
+        }
+    result = {
+        "status": "not_established",
+        "checkpoint_mode": before,
+        "dataset_mode": recorded,
+        "proposed_output_mode": after,
+        "summary": "Delta vs. absolute action semantics are not established on both sides.",
+    }
+    if before and not before["inferred"] and after:
+        result["status"] = (
+            "unchanged" if before["value"] == after["value"] else "changed"
+        )
+        result["summary"] = (
+            f"Action mode: {before['value']} → {after['value']}. Other semantic properties were not checked."
+        )
+    return result
+
+
+def _parse_trainer_options(
+    options: Mapping[str, object] | None,
+) -> tuple[str, str | None]:
+    opts = dict(options or {})
+    if unknown := sorted(opts.keys() - _TRAINER_OPTIONS):
+        raise ValueError(
+            f"Unknown target_options for {_TRAINER_CANONICAL!r}: {unknown}. "
+            f"Allowed: {sorted(_TRAINER_OPTIONS)}."
+        )
+    load_mode = opts.get("load_mode", "weights")
+    if not isinstance(load_mode, str) or not load_mode.strip():
+        raise ValueError("load_mode must be a nonempty string.")
+    checkpoint_path = opts.get("checkpoint_path")
+    if checkpoint_path is not None and (
+        not isinstance(checkpoint_path, str) or not checkpoint_path.strip()
+    ):
+        raise ValueError("Expected a nonempty checkpoint_path.")
+    return load_mode, checkpoint_path
+
+
+def _check_dataset_layout(data_desc, native_data) -> CheckResult:
+    findings: list[Finding] = []
+    version = data_desc["version"]
+    data_path = (native_data.data or {}).get("data_path")
+    episode_layout = (
+        isinstance(data_path, str) and "episode_{episode_index" in data_path
+    )
+    if version == "v2.1" and episode_layout:
+        findings.append(
+            Finding(
+                "fail",
+                "dataset_v21_migration_required",
+                "meta/info.json#/codebase_version",
+                "LeRobot v0.7.0 requires the v3 dataset layout",
+                detail=f"Declared version {version!r} and per-episode data path {data_path!r}.",
+                remediation="Migrate explicitly: https://huggingface.co/docs/lerobot/lerobot-dataset-v3#migrate-v21-v30",
+                target="meta/info.json#/data_path",
+            )
+        )
+    elif version not in {None, "v3.0"}:
+        findings.append(
+            Finding(
+                "unknown",
+                "unsupported_dataset_version",
+                "meta/info.json#/codebase_version",
+                f"Dataset version {version!r} not checked",
+                remediation="Supply a LeRobot v3.0 dataset.",
+            )
+        )
+    elif version == "v3.0" and not _valid_v3_data_path(data_path):
+        findings.append(
+            Finding(
+                "fail",
+                "dataset_layout_conflict",
+                "meta/info.json#/data_path",
+                "Dataset data path cannot be expanded by the v3 reader",
+                detail=f"Declared version {version!r} with data path {data_path!r}; the reader supplies chunk_index and file_index.",
+                remediation="Check the original dataset metadata and layout; do not just relabel the version.",
+                target="meta/info.json#/codebase_version",
+            )
+        )
+    return CheckResult(
+        "dataset_layout",
+        "Dataset layout compatibility",
+        "pass" if data_desc["format"] else "unknown",
+        tuple(findings),
+    )
+
+
+def _check_required_features(
+    base_desc, data_desc, native_data, policy_type
+) -> CheckResult:
+    findings: list[Finding] = []
+    dataset_features = {f["name"]: f for f in data_desc["features"]}
+    has_dataset_features = isinstance((native_data.data or {}).get("features"), dict)
+    if has_dataset_features:
+        if policy_type == "pi05":
+            for required in ("observation.state", "action"):
+                if required not in dataset_features:
+                    findings.append(
+                        Finding(
+                            "fail",
+                            "dataset_feature_missing",
+                            f"meta/info.json#/features/{required}",
+                            f"Pi05 requires the dataset column {required!r}",
+                            remediation="Supply a dataset that declares the required column.",
+                        )
+                    )
+        else:
+            for feature in base_desc["features"]:
+                if feature["declared_type"] == "VISUAL":
+                    continue
+                name = feature["name"]
+                if name not in dataset_features:
+                    findings.append(
+                        Finding(
+                            "fail",
+                            "dataset_feature_missing",
+                            f"meta/info.json#/features/{name}",
+                            f"Checkpoint requires the dataset column {name!r}",
+                            remediation="Supply a dataset that declares the required column.",
+                        )
+                    )
+                    continue
+                ds_shape = dataset_features[name].get("shape")
+                cp_shape = feature.get("shape")
+                if cp_shape and ds_shape and cp_shape != ds_shape:
+                    findings.append(
+                        Finding(
+                            "fail",
+                            "feature_shape_mismatch",
+                            f"meta/info.json#/features/{name}",
+                            f"Dataset shape {ds_shape} does not match checkpoint shape {cp_shape} for {name!r}",
+                            target=feature["source"],
+                        )
+                    )
+    return CheckResult(
+        "required_features",
+        "Feature presence and shapes",
+        "pass" if base_desc["format"] and data_desc["format"] else "unknown",
+        tuple(findings),
+    )
+
+
+def _check_pi05_profile(
+    native_base, data_desc, slots, cameras, dataset_repo_id
+) -> tuple[CheckResult, bool | None]:
+    policy = native_base.data or {}
+    findings: list[Finding] = []
+    steps = policy.get("n_action_steps", 50)
+    chunk = policy.get("chunk_size", 50)
+    if type(steps) is not int or type(chunk) is not int or not 0 < steps <= chunk:
+        findings.append(
+            Finding(
+                "fail",
+                "invalid_pi05_action_steps",
+                "config.json#/n_action_steps",
+                "Expected 0 < n_action_steps <= chunk_size for Pi05",
+                detail=f"n_action_steps={steps!r}; chunk_size={chunk!r}.",
+                remediation="Select a checkpoint with valid Pi05 action settings.",
+                target="config.json#/chunk_size",
+            )
+        )
+    action_limit = policy.get("max_action_dim", 32)
+    action_shape = next(
+        (f["shape"] for f in data_desc["features"] if f["name"] == "action"),
+        None,
+    )
+    if type(action_limit) is not int or action_limit <= 0:
+        findings.append(
+            Finding(
+                "fail",
+                "invalid_pi05_action_limit",
+                "config.json#/max_action_dim",
+                "Expected a positive integer for Pi05 max_action_dim",
+            )
+        )
+    elif action_shape and action_shape[-1] > action_limit:
+        findings.append(
+            Finding(
+                "fail",
+                "pi05_action_too_wide",
+                "meta/info.json#/features/action",
+                "Dataset action vector does not fit the Pi05 projection",
+                detail=f"Dataset action width {action_shape[-1]} exceeds max_action_dim {action_limit}.",
+                remediation="Select a checkpoint compatible with the dataset action space.",
+                target="config.json#/max_action_dim",
+            )
+        )
+    padded_libero = None
+    if dataset_repo_id == _LIBERO:
+        padded_libero = _libero_padding(policy, slots)
+        if padded_libero:
+            slots.remove(_PAD_SLOT)
+            if missing := _LIBERO_CAMERAS - slots:
+                findings.append(
+                    Finding(
+                        "fail",
+                        "libero_camera_missing",
+                        "config.json#/input_features",
+                        "The padded Pi05 LIBERO policy requires both real camera slots.",
+                        detail=f"Missing profile views: {sorted(missing)}.",
+                    )
+                )
+        elif padded_libero is False:
+            findings.append(_padding_finding())
+        for camera in sorted(key for key in cameras if key.startswith(_PAD_PREFIX)):
+            findings.append(
+                Finding(
+                    "fail",
+                    "reserved_camera_source",
+                    "meta/info.json#/features",
+                    "A reserved Pi05 padding key cannot supply a real camera view.",
+                    target=camera,
+                )
+            )
+    return (
+        CheckResult("policy_profile", "Pi05 policy profile", "pass", tuple(findings)),
+        padded_libero,
+    )
+
+
+def _check_camera_mapping(
+    camera_map,
+    cameras,
+    slots,
+    dataset_keys,
+    *,
+    policy_type,
+    dataset_repo_id,
+    padded_libero,
+    feature_metadata_available,
+) -> tuple[CheckResult, dict[str, str], dict[str, str], bool]:
+    findings: list[Finding] = []
+    mapping: dict[str, str] = {}
+    sources: dict[str, str] = {}
+    resolved = True
+    is_pi05_libero = policy_type == "pi05" and dataset_repo_id == _LIBERO
+
+    if camera_map is not None:
+        if not isinstance(camera_map, Mapping) or any(
+            not isinstance(key, str) or not isinstance(value, str)
+            for key, value in camera_map.items()
+        ):
+            findings.append(
+                Finding(
+                    "fail",
+                    "invalid_camera_mapping",
+                    "explicit:camera_map",
+                    "Expected a string-to-string camera map",
+                )
+            )
+            resolved = False
+        else:
+            mapping = dict(camera_map)
+            sources = dict.fromkeys(mapping, "explicit:camera_map")
+    elif is_pi05_libero and slots == _PI_SLOTS and cameras == _LIBERO_MAP.keys():
+        mapping = dict(_LIBERO_MAP)
+        sources = dict.fromkeys(mapping, "profile:libero_pi05")
+    elif padded_libero and cameras <= slots:
+        pass
+    elif cameras == slots and (cameras or not slots):
+        pass  # Exact identity camera match works generically across policies.
+    else:
+        resolved = False
+        findings.append(
+            Finding(
+                "unknown",
+                "camera_mapping_ambiguous"
+                if len(cameras) > 1 and len(slots) > 1
+                else "camera_mapping_unresolved",
+                "meta/info.json#/features",
+                "No supported camera mapping inferred",
+                detail=f"Dataset cameras {sorted(cameras)}; checkpoint slots {sorted(slots)}.",
+                remediation="Supply an explicit camera_map from dataset camera keys to checkpoint slots.",
+                target="config.json#/input_features",
+            )
+        )
+
+    if (
+        resolved
+        and feature_metadata_available
+        and (
+            problem := _mapping_problem(
+                mapping,
+                cameras,
+                slots,
+                dataset_keys,
+                allow_right_waiver=is_pi05_libero,
+            )
+        )
+    ):
+        findings.append(
+            Finding(
+                "fail",
+                "invalid_camera_mapping",
+                "camera_map",
+                "Effective camera mapping is invalid",
+                detail=problem,
+                remediation="Supply a one-to-one map covering the required checkpoint slots.",
+            )
+        )
+
+    check = CheckResult(
+        "camera_mapping",
+        "Camera mapping",
+        "pass" if feature_metadata_available else "unknown",
+        tuple(findings),
+    )
+    return check, mapping, sources, resolved
+
+
+def _check_trainer_files(base: EvidenceView) -> list[Finding]:
+    findings: list[Finding] = []
+    for path in _CHECKPOINT_FILES:
+        state, detail = classify_presence(base.presence, path)
+        if state == "invalid":
+            findings.append(
+                Finding(
+                    "fail",
+                    "invalid_checkpoint_path",
+                    path,
+                    "Cannot inspect checkpoint path",
+                    detail=detail,
+                )
+            )
+        elif state == "unreadable":
+            findings.append(
+                Finding(
+                    "unknown",
+                    "checkpoint_file_unreadable",
+                    path,
+                    "Required checkpoint file could not be inspected",
+                    detail=detail,
+                    remediation="Check access or supply a file listing for the selected checkpoint revision.",
+                )
+            )
+        elif state == "missing":
+            findings.append(
+                Finding(
+                    "fail",
+                    "checkpoint_file_missing",
+                    path,
+                    "Required checkpoint file is missing",
+                )
+            )
+        elif state == "unseen":
+            findings.append(
+                Finding(
+                    "unknown",
+                    "checkpoint_file_unseen",
+                    path,
+                    "Required checkpoint file not observed",
+                    remediation="Supply a file listing for the selected checkpoint revision.",
+                )
+            )
+    return findings
+
+
+def _check_compatibility(
+    checkpoint: ArtifactInput,
+    dataset: ArtifactInput | None = None,
+    *,
+    target: str | None = None,
+    target_options: Mapping[str, object] | None = None,
+    camera_map: Mapping[str, str] | None = None,
+    dataset_repo_id: str | None = None,
+    dataset_revision: str | None = None,
+    checkpoint_file_listing: Collection[str] | None = None,
+    checkpoint_file_listing_complete: bool = False,
+    checkpoint_action_mode: ActionMode | None = None,
+    dataset_action_mode: ActionMode | None = None,
+    offline: bool = False,
+) -> CompatibilityReport:
+    if dataset is None and target is None:
+        raise ValueError("Supply a dataset, a target, or both.")
+    if target is not None and (not isinstance(target, str) or not target.strip()):
+        raise ValueError("Expected a nonempty target identifier.")
+    if target_options is not None and not isinstance(target_options, Mapping):
+        raise TypeError("target_options must be a mapping.")
+    if target is None and target_options:
+        raise ValueError("target_options requires an explicit target.")
+    if any(
+        mode is not None and mode not in _ACTION_MODES
+        for mode in (checkpoint_action_mode, dataset_action_mode)
+    ):
+        raise ValueError("Action mode must be 'delta' or 'absolute'.")
+    if dataset_repo_id is not None and not dataset_repo_id.strip():
+        raise ValueError("Expected a nonempty dataset_repo_id.")
+    if dataset_revision is not None and not dataset_revision.strip():
+        raise ValueError("Expected a nonempty dataset_revision.")
+
+    is_trainer = target in _TRAINER_TARGETS
+    is_eval = target in VLA_EVAL_TARGETS
+    if is_trainer and dataset is None:
+        raise ValueError(f"Target {_TRAINER_CANONICAL!r} requires a dataset.")
+    if is_eval and dataset is not None:
+        raise ValueError(
+            f"Target {target!r} checks a checkpoint against an evaluation benchmark and does not accept a dataset."
+        )
+
+    load_mode = "weights"
+    checkpoint_path: str | None = None
+    if is_trainer:
+        load_mode, checkpoint_path = _parse_trainer_options(target_options)
+        if (
+            not _is_uri(dataset)
+            and dataset_repo_id is None
+            and not (
+                isinstance(dataset, ArtifactEvidence)
+                and dataset.uri
+                and _HF_DATASET_URI.fullmatch(dataset.uri)
+            )
+        ):
+            raise ValueError(
+                "Expected an explicit dataset_repo_id for a local or staged dataset when targeting lerobot-train."
+            )
+
+    checkpoint_input, model_hub = resolve_artifact(
+        checkpoint,
+        kind="checkpoint",
+        offline=offline,
+        inspect_stats=True,
+        has_manual_listing=checkpoint_file_listing is not None
+        or checkpoint_file_listing_complete,
+    )
+    dataset_input, data_hub = (
+        resolve_artifact(dataset, kind="dataset", offline=offline)
+        if dataset is not None
+        else (None, None)
+    )
+
+    if is_eval:
+        return check_vla_eval(
+            checkpoint_input,
+            model_hub,
+            checkpoint_file_listing=checkpoint_file_listing,
+            checkpoint_file_listing_complete=checkpoint_file_listing_complete,
+            camera_map=camera_map,
+            checkpoint_action_mode=checkpoint_action_mode,
+            target_options=target_options,
+        )
+
+    def with_hub_sources(report: dict[str, object]) -> CompatibilityReport:
+        return cast(
+            CompatibilityReport,
+            with_sources(report, checkpoint=model_hub, dataset=data_hub),
+        )
+
+    if target is not None and not is_trainer:
+        finding = Finding(
+            "unknown",
+            "unsupported_target",
+            "target",
+            f"Target {target!r} not checked",
+            remediation=f"Use {_TRAINER_CANONICAL!r}, 'vla-eval@9b9e6ec', or omit target for generic checks.",
+        )
+        check = CheckResult(
+            "target_preflight", "Target preflight", "unknown", (finding,)
+        )
+        return with_hub_sources(
+            {
+                "status": "unknown",
+                "target": target,
+                "checks": [check.as_dict()],
+                "findings": [finding.as_dict()],
+                "setting_sources": {},
+                "assumptions": [],
+                "configuration": None,
+            }
+        )
+
+    assert dataset_input is not None
+    evidence_ds_match = (
+        _HF_DATASET_URI.fullmatch(dataset_input.uri)
+        if isinstance(dataset_input, ArtifactEvidence) and dataset_input.uri
+        else None
+    )
+    evidence_model_match = (
+        _HF_MODEL_URI.fullmatch(checkpoint_input.uri)
+        if isinstance(checkpoint_input, ArtifactEvidence) and checkpoint_input.uri
+        else None
+    )
+    if data_hub is not None:
+        if dataset_repo_id not in (None, data_hub.repo_id) or dataset_revision not in (
+            None,
+            data_hub.revision,
+        ):
+            raise ValueError(
+                "Dataset flags must match the Hub URI's repository ID and resolved commit."
+            )
+        dataset_repo_id, dataset_revision = data_hub.repo_id, data_hub.revision
+    elif evidence_ds_match is not None:
+        ev_repo, ev_rev = evidence_ds_match.groups()
+        if dataset_repo_id not in (None, ev_repo) or dataset_revision not in (
+            None,
+            ev_rev,
+        ):
+            raise ValueError(
+                "Dataset flags must match the Hub URI's repository ID and resolved commit."
+            )
+        dataset_repo_id, dataset_revision = ev_repo, ev_rev
+
+    if (
+        model_hub is not None
+        and checkpoint_path is not None
+        and checkpoint_path not in (model_hub.repo_id, model_hub.canonical_repo_id)
+    ):
+        raise ValueError(
+            "checkpoint_path must match the Hub checkpoint's repository ID; "
+            "refusing to emit settings for a different artifact."
+        )
+
+    base = EvidenceView(
+        checkpoint_input, checkpoint_file_listing, checkpoint_file_listing_complete
+    )
+    data = EvidenceView(dataset_input)
+    native_base = _read_native_metadata(base, "checkpoint")
+    base_desc = _describe_native_metadata(base, native_base)
+    native_data = _read_native_metadata(data, "dataset")
+    data_desc = _describe_native_metadata(data, native_data)
+    policy_type = base_desc.get("policy_type")
+
+    # Layer 1: Generic artifact-to-artifact checks (run for every LeRobot policy).
+    checks: list[CheckResult] = [
+        CheckResult(
+            "artifact_metadata",
+            "Artifact declarations",
+            "pass" if base_desc["format"] and data_desc["format"] else "unknown",
+            (*base_desc["findings"], *data_desc["findings"]),
+        ),
+        _check_dataset_layout(data_desc, native_data),
+        _check_required_features(base_desc, data_desc, native_data, policy_type),
+    ]
+
+    slots = {
+        f["name"]
+        for f in base_desc["features"]
+        if f["role"] == "input" and f["declared_type"] == "VISUAL"
+    }
+    cameras = {
+        f["name"]
+        for f in data_desc["features"]
+        if f["declared_type"] in {"image", "video"}
+    }
+    dataset_keys = {feature["name"] for feature in data_desc["features"]}
+
+    # Layer 2: Policy-family profile checks (auto-selected on declared policy_type).
+    padded_libero: bool | None = None
+    if policy_type == "pi05":
+        profile_check, padded_libero = _check_pi05_profile(
+            native_base, data_desc, slots, cameras, dataset_repo_id
+        )
+        checks.append(profile_check)
+
+    camera_check, mapping, sources, _ = _check_camera_mapping(
+        camera_map,
+        cameras,
+        slots,
+        dataset_keys,
+        policy_type=policy_type,
+        dataset_repo_id=dataset_repo_id,
+        padded_libero=padded_libero,
+        feature_metadata_available=bool(base_desc["format"] and data_desc["format"]),
+    )
+    checks.append(camera_check)
+
+    # Layer 3: Target-specific preflight & configuration generation.
+    setting_sources: dict[str, str | dict[str, str]] = {}
+    assumptions: list[dict[str, str | dict[str, str]]] = []
+    if sources or (cameras and cameras == slots):
+        assumptions.append(
+            {
+                "source": "camera_map",
+                "value": mapping,
+                "detail": "Camera keys do not verify the physical views or image conventions.",
+            }
+        )
+
+    configuration = None
+    if is_trainer:
+        target_findings: list[Finding] = []
+        if load_mode == "resume":
+            target_findings.append(
+                Finding(
+                    "unknown",
+                    "resume_not_supported",
+                    "target_options.load_mode",
+                    "Resume not checked",
+                    detail="Resume needs a saved training configuration and training state, not just pretrained weights.",
+                    remediation="Use the native resume workflow with a complete training checkpoint.",
+                )
+            )
+        elif load_mode != "weights":
+            target_findings.append(
+                Finding(
+                    "unknown",
+                    "unsupported_load_mode",
+                    "target_options.load_mode",
+                    f"Unsupported load mode: {load_mode!r}",
+                )
+            )
+        if policy_type not in {None, "pi05"}:
+            target_findings.append(
+                Finding(
+                    "unknown",
+                    "unsupported_policy_type",
+                    "config.json#/type",
+                    f"Trainer target {_TRAINER_CANONICAL} does not yet generate config for policy type {policy_type!r}",
+                    remediation="Omit target for generic checks, or select a LeRobot Pi05 checkpoint.",
+                )
+            )
+        target_findings.extend(_check_trainer_files(base))
+
+        location = (
+            model_hub.repo_id
+            if model_hub is not None
+            else (
+                evidence_model_match.group(1)
+                if evidence_model_match is not None and checkpoint_path is None
+                else checkpoint_path or (str(base.root) if base.root else None)
+            )
+        )
+        pinned_model_rev = (
+            model_hub.revision
+            if model_hub is not None
+            else (evidence_model_match.group(2) if evidence_model_match else None)
+        )
+        dataset_config: dict[str, str] = {}
+        if dataset_repo_id is not None:
+            dataset_config["repo_id"] = dataset_repo_id
+        setting_sources = {
+            "dataset.repo_id": (
+                "hub:dataset_repo_id"
+                if (data_hub is not None or evidence_ds_match is not None)
+                else "explicit:dataset_repo_id"
+            ),
+            "resume": "target_options:load_mode",
+            "rename_map": sources,
+        }
+        if (
+            data_hub is None
+            and evidence_ds_match is None
+            and dataset_repo_id is not None
+        ):
+            assumptions.append(
+                {
+                    "source": "explicit:dataset_repo_id",
+                    "value": dataset_repo_id,
+                    "detail": "The supplied metadata does not verify the dataset repository ID.",
+                }
+            )
+        if location is None:
+            target_findings.append(
+                Finding(
+                    "unknown",
+                    "checkpoint_location_unresolved",
+                    "target_options.checkpoint_path",
+                    "Checkpoint location unresolved",
+                    remediation="Supply target_options={'checkpoint_path': ...} for the inspected checkpoint.",
+                )
+            )
+        elif model_hub is not None or (
+            evidence_model_match is not None and checkpoint_path is None
+        ):
+            setting_sources["policy.path"] = "hub:checkpoint_repo_id"
+            setting_sources["policy.pretrained_revision"] = "hub:checkpoint_commit"
+        elif checkpoint_path is not None:
+            setting_sources["policy.path"] = "explicit:checkpoint_path"
+            assumptions.append(
+                {
+                    "source": "explicit:checkpoint_path",
+                    "value": location,
+                    "detail": "The selected path is assumed to contain the checkpoint described by the evidence.",
+                }
+            )
+        else:
+            setting_sources["policy.path"] = "checkpoint:local_root"
+        if data_hub is not None or evidence_ds_match is not None:
+            assert dataset_revision is not None
+            dataset_config["revision"] = dataset_revision
+            setting_sources["dataset.revision"] = "hub:dataset_commit"
+        elif dataset_revision is not None:
+            dataset_config["revision"] = dataset_revision
+            setting_sources["dataset.revision"] = "explicit:dataset_revision"
+            assumptions.append(
+                {
+                    "source": "explicit:dataset_revision",
+                    "value": dataset_revision,
+                    "detail": "The supplied metadata does not verify the selected dataset revision.",
+                }
+            )
+        if data.root is not None:
+            dataset_config["root"] = str(data.root)
+            setting_sources["dataset.root"] = "dataset:local_root"
+
+        checks.append(
+            CheckResult(
+                "target_preflight",
+                f"Target preflight ({_TRAINER_CANONICAL})",
+                "pass",
+                tuple(target_findings),
+            )
+        )
+    else:
+        setting_sources = {"camera_map": sources} if sources else {}
+
+    status = combine_statuses(check.status for check in checks)
+    if is_trainer and status == "pass":
+        argv = [f"--policy.path={location}"]
+        if pinned_model_rev is not None:
+            argv.append(f"--policy.pretrained_revision={pinned_model_rev}")
+        configuration = {
+            "config": {
+                "dataset": dataset_config,
+                "resume": False,
+                "rename_map": mapping,
+            },
+            "argv": argv,
+        }
+
+    base_stats = _describe_consumer_contract(
+        base,
+        native_base,
+        base_desc,
+        inspect_stats=True,
+        action_mode=checkpoint_action_mode,
+    )
+    dataset_stats = _describe_consumer_contract(
+        data, native_data, data_desc, action_mode=dataset_action_mode
+    )
+    serialized_checks = [check.as_dict() for check in checks]
+    all_findings = [
+        finding for check in serialized_checks for finding in check["findings"]
+    ]
+    report: dict[str, object] = {
+        "status": status,
+        "checks": serialized_checks,
+        "training_history": _training_history(
+            base_desc,
+            data_desc,
+            dataset_repo_id,
+            dataset_revision,
+            _compare_summaries(base_stats, dataset_stats),
+        ),
+        "action_semantics": _action_preservation(
+            base_desc, data_desc, base, native_base, status
+        ),
+        "findings": all_findings,
+        "setting_sources": setting_sources,
+        "assumptions": assumptions,
+        "configuration": configuration,
+    }
+    if is_trainer:
+        report["target"] = _TRAINER_CANONICAL
+    return with_hub_sources(report)
+
+
+def check_compatibility(
+    checkpoint: ArtifactInput,
+    dataset: ArtifactInput | None = None,
+    *,
+    target: str | None = None,
+    target_options: Mapping[str, object] | None = None,
+    camera_map: Mapping[str, str] | None = None,
+    dataset_repo_id: str | None = None,
+    dataset_revision: str | None = None,
+    checkpoint_file_listing: Collection[str] | None = None,
+    checkpoint_file_listing_complete: bool = False,
+    checkpoint_action_mode: ActionMode | None = None,
+    dataset_action_mode: ActionMode | None = None,
+) -> CompatibilityReport:
+    """Check metadata compatibility between artifacts and an optional consumer target.
+
+    Runs generic checks across LeRobot policies first, layers policy-family
+    checks based on declared ``policy_type``, and applies target-specific
+    preflight and configuration generation only when ``target`` is supplied.
+
+    Args:
+        checkpoint: Local checkpoint directory, ``hf://`` model URI, or
+            ``ArtifactEvidence``.
+        dataset: Optional local dataset directory, ``hf://datasets/`` URI, or
+            ``ArtifactEvidence``. Required when ``target`` is ``None`` or a
+            trainer target; omitted for evaluation targets.
+        target: Consumer target identifier, e.g. ``"lerobot-train@v0.7.0"`` or
+            ``"vla-eval@9b9e6ec"``. Omit (``None``) for generic artifact-to-artifact
+            compatibility checks without consumer config generation.
+        target_options: Target-specific option mapping (validated strictly per target).
+        camera_map: Explicit camera mapping (dataset camera keys to policy slots
+            for training; benchmark roles ``agentview``/``wrist`` to policy keys
+            for LIBERO evaluation).
+        dataset_repo_id: Explicit dataset repository ID when inspecting a local
+            or staged dataset (Hub URIs supply it automatically).
+        dataset_revision: Optional dataset revision for local/staged datasets.
+        checkpoint_file_listing: Known checkpoint-relative paths (no digests).
+            Omit for Hub checkpoints.
+        checkpoint_file_listing_complete: Whether ``checkpoint_file_listing``
+            covers the entire checkpoint.
+        checkpoint_action_mode: Provisional override asserting ``delta`` or
+            ``absolute`` for the checkpoint's postprocessed action.
+        dataset_action_mode: Provisional override asserting ``delta`` or
+            ``absolute`` for the stored dataset action.
+
+    Returns:
+        Compatibility report with ``status``, grouped ``checks``, flattened
+        ``findings``, ``setting_sources``, ``assumptions``, and an optional
+        target ``configuration`` when resolvable. No payload bytes are opened.
+    """
+    return _check_compatibility(
+        checkpoint,
+        dataset,
+        target=target,
+        target_options=target_options,
+        camera_map=camera_map,
+        dataset_repo_id=dataset_repo_id,
+        dataset_revision=dataset_revision,
+        checkpoint_file_listing=checkpoint_file_listing,
+        checkpoint_file_listing_complete=checkpoint_file_listing_complete,
+        checkpoint_action_mode=checkpoint_action_mode,
+        dataset_action_mode=dataset_action_mode,
+    )

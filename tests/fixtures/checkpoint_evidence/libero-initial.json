@@ -1,0 +1,19 @@
+{
+  "source": "https://huggingface.co/api/models/lerobot/pi05_libero_base/revision/bda6e83741c957aa8d6cde99903ba7af2322e46b?blobs=true",
+  "revision": "bda6e83741c957aa8d6cde99903ba7af2322e46b",
+  "paths": [
+    ".gitattributes",
+    "config.json",
+    "model.safetensors"
+  ],
+  "documents": {
+    "config.json": {
+      "action_dim": 32,
+      "action_horizon": 10,
+      "paligemma_variant": "gemma_2b",
+      "action_expert_variant": "gemma_300m",
+      "precision": "float32"
+    }
+  },
+  "published_weight_sha256": "21b8711787c4a75861b02cff6aa81675a3a943d32b435a68262ac4461e476ba4"
+}

@@ -1,0 +1,244 @@
+{
+  "source": "https://huggingface.co/api/models/lerobot/pi05_libero_finetuned_v044/revision/7152f13e34c6c115d808aea0e5d08aca74eac14b?blobs=true",
+  "revision": "7152f13e34c6c115d808aea0e5d08aca74eac14b",
+  "paths": [
+    ".gitattributes",
+    "README.md",
+    "config.json",
+    "model.safetensors",
+    "policy_postprocessor.json",
+    "policy_postprocessor_step_0_unnormalizer_processor.safetensors",
+    "policy_preprocessor.json",
+    "policy_preprocessor_step_2_normalizer_processor.safetensors",
+    "train_config.json"
+  ],
+  "documents": {
+    "config.json": {
+      "type": "pi05",
+      "n_obs_steps": 1,
+      "input_features": {
+        "observation.images.image": {
+          "type": "VISUAL",
+          "shape": [
+            3,
+            256,
+            256
+          ]
+        },
+        "observation.images.image2": {
+          "type": "VISUAL",
+          "shape": [
+            3,
+            256,
+            256
+          ]
+        },
+        "observation.state": {
+          "type": "STATE",
+          "shape": [
+            8
+          ]
+        },
+        "observation.images.empty_camera_0": {
+          "type": "VISUAL",
+          "shape": [
+            3,
+            224,
+            224
+          ]
+        }
+      },
+      "output_features": {
+        "action": {
+          "type": "ACTION",
+          "shape": [
+            7
+          ]
+        }
+      },
+      "device": "cuda",
+      "use_amp": false,
+      "push_to_hub": true,
+      "repo_id": "pepijn223/pi05_libero_31_9_non_q",
+      "private": null,
+      "tags": null,
+      "license": null,
+      "pretrained_path": "lerobot/pi05_libero",
+      "paligemma_variant": "gemma_2b",
+      "action_expert_variant": "gemma_300m",
+      "dtype": "bfloat16",
+      "chunk_size": 50,
+      "n_action_steps": 50,
+      "max_state_dim": 32,
+      "max_action_dim": 32,
+      "num_inference_steps": 10,
+      "time_sampling_beta_alpha": 1.5,
+      "time_sampling_beta_beta": 1.0,
+      "time_sampling_scale": 0.999,
+      "time_sampling_offset": 0.001,
+      "min_period": 0.004,
+      "max_period": 4.0,
+      "image_resolution": [
+        224,
+        224
+      ],
+      "empty_cameras": 1,
+      "tokenizer_max_length": 200,
+      "normalization_mapping": {
+        "ACTION": "MEAN_STD",
+        "STATE": "MEAN_STD",
+        "VISUAL": "IDENTITY"
+      },
+      "gradient_checkpointing": true,
+      "compile_model": true,
+      "compile_mode": "max-autotune",
+      "optimizer_lr": 2.5e-05,
+      "optimizer_betas": [
+        0.9,
+        0.95
+      ],
+      "optimizer_eps": 1e-08,
+      "optimizer_weight_decay": 0.01,
+      "optimizer_grad_clip_norm": 1.0,
+      "scheduler_warmup_steps": 1000,
+      "scheduler_decay_steps": 6000,
+      "scheduler_decay_lr": 2.5e-06
+    },
+    "policy_preprocessor.json": {
+      "name": "policy_preprocessor",
+      "steps": [
+        {
+          "registry_name": "rename_observations_processor",
+          "config": {
+            "rename_map": {}
+          }
+        },
+        {
+          "registry_name": "to_batch_processor",
+          "config": {}
+        },
+        {
+          "registry_name": "normalizer_processor",
+          "config": {
+            "eps": 1e-08,
+            "features": {
+              "observation.images.image": {
+                "type": "VISUAL",
+                "shape": [
+                  3,
+                  256,
+                  256
+                ]
+              },
+              "observation.images.image2": {
+                "type": "VISUAL",
+                "shape": [
+                  3,
+                  256,
+                  256
+                ]
+              },
+              "observation.state": {
+                "type": "STATE",
+                "shape": [
+                  8
+                ]
+              },
+              "observation.images.empty_camera_0": {
+                "type": "VISUAL",
+                "shape": [
+                  3,
+                  224,
+                  224
+                ]
+              },
+              "action": {
+                "type": "ACTION",
+                "shape": [
+                  7
+                ]
+              }
+            },
+            "norm_map": {
+              "ACTION": "MEAN_STD",
+              "STATE": "MEAN_STD",
+              "VISUAL": "IDENTITY"
+            }
+          },
+          "state_file": "policy_preprocessor_step_2_normalizer_processor.safetensors"
+        },
+        {
+          "registry_name": "pi05_prepare_state_tokenizer_processor_step",
+          "config": {}
+        },
+        {
+          "registry_name": "tokenizer_processor",
+          "config": {
+            "max_length": 200,
+            "task_key": "task",
+            "padding_side": "right",
+            "padding": "max_length",
+            "truncation": true,
+            "tokenizer_name": "google/paligemma-3b-pt-224"
+          }
+        },
+        {
+          "registry_name": "device_processor",
+          "config": {
+            "device": "cuda",
+            "float_dtype": null
+          }
+        }
+      ]
+    },
+    "policy_postprocessor.json": {
+      "name": "policy_postprocessor",
+      "steps": [
+        {
+          "registry_name": "unnormalizer_processor",
+          "config": {
+            "eps": 1e-08,
+            "features": {
+              "action": {
+                "type": "ACTION",
+                "shape": [
+                  7
+                ]
+              }
+            },
+            "norm_map": {
+              "ACTION": "MEAN_STD",
+              "STATE": "MEAN_STD",
+              "VISUAL": "IDENTITY"
+            }
+          },
+          "state_file": "policy_postprocessor_step_0_unnormalizer_processor.safetensors"
+        },
+        {
+          "registry_name": "device_processor",
+          "config": {
+            "device": "cpu",
+            "float_dtype": null
+          }
+        }
+      ]
+    },
+    "train_config.json": {
+      "policy": {
+        "pretrained_path": "lerobot/pi05_libero"
+      },
+      "dataset": {
+        "repo_id": "HuggingFaceVLA/libero",
+        "revision": null
+      }
+    }
+  },
+  "card": {
+    "base_model": "lerobot/pi05_libero_base",
+    "datasets": [
+      "HuggingFaceVLA/libero"
+    ],
+    "library_name": "lerobot"
+  },
+  "published_weight_sha256": "877b3ec1130548b69af7f8aeef3ec9d3fc7738040f0b9beb490857ec970997ae"
+}
