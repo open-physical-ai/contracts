@@ -142,7 +142,8 @@ def resolve_hub(
     uri, *, kind=None, offline=False, inspect_stats=False, lineage_only=False
 ):
     try:
-        from httpx import HTTPError
+        # HF re-exports the HTTP module (httpx on 1.x, httpx2 on 2.x) from
+        # huggingface_hub.utils; importing it here keeps both majors working.
         from huggingface_hub import (
             HfApi,
             RepoFile,
@@ -157,6 +158,7 @@ def resolve_hub(
             OfflineModeIsEnabled,
             XetDownloadError,
         )
+        from huggingface_hub.utils import httpx
     except ImportError as exc:
         raise ArtifactResolutionError(
             "Install the 'hf' extra to use hf:// artifact URIs."
@@ -281,7 +283,7 @@ def resolve_hub(
     except HfHubHTTPError as exc:
         raise _HubRequestError(ref.id, exc.response.status_code) from exc
     except (
-        HTTPError,
+        httpx.HTTPError,
         FileMetadataError,
         OfflineModeIsEnabled,
         XetDownloadError,
