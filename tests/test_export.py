@@ -1,6 +1,7 @@
 import json
 
 import pytest
+from conftest import build_stats_safetensors
 
 from physical_ai_contracts import (
     ArtifactEvidence,
@@ -42,7 +43,12 @@ def _checkpoint_dir(tmp_path, *, readme=None, train_config=None):
                 "steps": [
                     {
                         "registry_name": "normalizer_processor",
-                        "config": {"norm_map": {"STATE": "MEAN_STD"}},
+                        "config": {
+                            "features": {
+                                "observation.state": {"type": "STATE", "shape": [8]}
+                            },
+                            "norm_map": {"STATE": "MEAN_STD"},
+                        },
                         "state_file": "norm.safetensors",
                     }
                 ]
@@ -53,7 +59,14 @@ def _checkpoint_dir(tmp_path, *, readme=None, train_config=None):
     (root / "policy_postprocessor.json").write_text(
         json.dumps({"steps": []}), encoding="utf-8"
     )
-    (root / "norm.safetensors").write_bytes(b"")
+    (root / "norm.safetensors").write_bytes(
+        build_stats_safetensors(
+            {
+                "observation.state.mean": [0.0] * 8,
+                "observation.state.std": [1.0] * 8,
+            }
+        )
+    )
     if train_config is not None:
         (root / "train_config.json").write_text(
             json.dumps(train_config), encoding="utf-8"

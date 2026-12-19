@@ -6,6 +6,7 @@ from hashlib import sha256
 from pathlib import Path
 
 import pytest
+from conftest import build_stats_safetensors
 
 from physical_ai_contracts import ArtifactEvidence, check_compatibility
 from physical_ai_contracts._handoff import capture_handoff
@@ -68,6 +69,130 @@ def _normalization_step(direction, feature, kind, width):
     }
 
 
+def _snapshot_documents(cameras=("image", "image2", "empty_camera_0")):
+    return {
+        "config.json": json.dumps(
+            {
+                "type": "pi05",
+                "empty_cameras": int("empty_camera_0" in cameras),
+                "input_features": {
+                    **{
+                        f"observation.images.{key}": {
+                            "type": "VISUAL",
+                            "shape": [3, 224, 224],
+                        }
+                        for key in cameras
+                    },
+                    "observation.state": {"type": "STATE", "shape": [8]},
+                },
+                "output_features": {"action": {"type": "ACTION", "shape": [7]}},
+            }
+        ).encode(),
+        "policy_preprocessor.json": json.dumps(
+            {
+                "steps": [
+                    _normalization_step(
+                        "normalizer_processor", "observation.state", "STATE", 8
+                    ),
+                ]
+            }
+        ).encode(),
+        "policy_postprocessor.json": json.dumps(
+            {
+                "steps": [
+                    _normalization_step(
+                        "unnormalizer_processor", "action", "ACTION", 7
+                    ),
+                ]
+            }
+        ).encode(),
+        "norm.safetensors": build_stats_safetensors(
+            {
+                "observation.state.mean": [0.0] * 8,
+                "observation.state.std": [1.0] * 8,
+                "action.mean": [0.0] * 7,
+                "action.std": [1.0] * 7,
+            }
+        ),
+        "model.safetensors": b"not read by preflight",
+    }
+
+
+def test_evaluation_target_accepts_a_standard_snapshot_root(tmp_path, hf_snapshot):
+    snapshot = hf_snapshot(_snapshot_documents())
+
+    report = check_compatibility(
+        snapshot,
+        target=PIN,
+        target_options={
+            "benchmark": "libero_spatial",
+            "checkpoint_path": tmp_path / "not-staged",
+            "episodes_per_task": 2,
+        },
+    )
+
+    assert report["status"] == "pass"
+    assert report["configuration"]["model_server"]["args"]["checkpoint"] == str(
+        tmp_path / "not-staged"
+    )
+    assert report["normalization"]["observation.state"]["stats_source"] == (
+        "sidecar_reference"
+    )
+
+
+def test_evaluation_target_reports_a_snapshot_gap_instead_of_crashing(
+    tmp_path, hf_snapshot
+):
+    files = _snapshot_documents()
+    files["norm.safetensors"] = "../../blobs/evictednorm"
+    snapshot = hf_snapshot(files)
+
+    report = check_compatibility(
+        snapshot,
+        target=PIN,
+        target_options={
+            "benchmark": "libero_spatial",
+            "checkpoint_path": tmp_path / "not-staged",
+            "episodes_per_task": 2,
+        },
+    )
+
+    assert report["status"] == "unknown"
+    assert report["configuration"] is None
+    assert any(
+        finding["code"] == "local_evidence_gap" for finding in report["findings"]
+    )
+
+
+def test_evaluation_target_keeps_an_evidenced_failure_alongside_a_snapshot_gap(
+    tmp_path, hf_snapshot
+):
+    files = _snapshot_documents()
+    del files["policy_postprocessor.json"]
+    files["norm.safetensors"] = "../../blobs/evictednorm"
+    snapshot = hf_snapshot(files)
+
+    report = check_compatibility(
+        snapshot,
+        target=PIN,
+        target_options={
+            "benchmark": "libero_spatial",
+            "checkpoint_path": tmp_path / "not-staged",
+            "episodes_per_task": 2,
+        },
+    )
+
+    assert report["status"] == "fail"
+    assert report["configuration"] is None
+    assert any(
+        finding["code"] == "local_evidence_gap" for finding in report["findings"]
+    )
+    assert any(
+        finding["status"] == "fail" and finding["code"] != "local_evidence_gap"
+        for finding in report["findings"]
+    )
+
+
 def _pi05(
     tmp_path,
     *,
@@ -121,8 +246,16 @@ def _pi05(
                 else post_steps
             }
         ),
+        "norm.safetensors": build_stats_safetensors(
+            {
+                "observation.state.mean": [0.0] * 8,
+                "observation.state.std": [1.0] * 8,
+                "action.mean": [0.0] * 7,
+                "action.std": [1.0] * 7,
+            }
+        ),
     }
-    payload = ("model.safetensors", "norm.safetensors")
+    payload = ("model.safetensors",)
     target_options = {
         "benchmark": kwargs.pop("benchmark", "libero_spatial"),
         "checkpoint_path": tmp_path / "not-staged",
@@ -134,7 +267,9 @@ def _pi05(
             "locator": {"uri": "file:exports/pi05", "revision": "export-1"},
             "inventory": {
                 **{
-                    name: sha256(doc.encode()).hexdigest()
+                    name: sha256(
+                        doc.encode() if isinstance(doc, str) else doc
+                    ).hexdigest()
                     for name, doc in documents.items()
                 },
                 **dict.fromkeys(payload, sha256(b"not read by preflight").hexdigest()),
@@ -756,7 +891,16 @@ def test_vla_eval_accepts_local_directory_without_runtime_launch_knobs(tmp_path)
         )
     )
     (root / "model.safetensors").write_bytes(b"")
-    (root / "norm.safetensors").write_bytes(b"")
+    (root / "norm.safetensors").write_bytes(
+        build_stats_safetensors(
+            {
+                "observation.state.mean": [0.0] * 8,
+                "observation.state.std": [1.0] * 8,
+                "action.mean": [0.0] * 7,
+                "action.std": [1.0] * 7,
+            }
+        )
+    )
 
     report = check_compatibility(
         root,

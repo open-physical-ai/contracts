@@ -60,3 +60,22 @@ The settings a named consumer will honor for a requested operation, accounting f
 
 **Unverified assumption**:
 A claim used for an operation that the available evidence does not establish. Accepting it does not make it an artifact declaration or a verified fact.
+
+## Local evidence
+
+**Standard cache snapshot**:
+A local root laid out as a Hugging Face repository cache snapshot (`…/{models,datasets}--<repo>/snapshots/<revision>/`), where published files are links into that repository cache's own `blobs/` directory. It is recognized structurally, without a flag or copy step.
+
+**Layout violation**:
+A snapshot file link whose fully resolved target lies outside the snapshot tree and that repository cache's own blobs directory — including through a `blobs` entry that is itself a link out of the repository cache — or whose staged link chain does not resolve. The target is never opened; affected checks are `unknown`, and the staging is distinct from a malformed artifact reference.
+
+**Local evidence gap**:
+A published path — staged in a snapshot or established by a supplied file listing — whose bytes are missing or unreadable locally (for example, an evicted blob). It is neither a malformed artifact reference nor a confirmed absence; affected checks are `unknown` while independent checks continue.
+
+## Checks
+
+**Check status**:
+The conclusion supported by the available evidence: `pass` means the requirement is established as met, `fail` means a violation is established, `unknown` means the evidence cannot decide, and `not_applicable` means the requirement does not apply. The caller decides what action to take.
+
+**Observed policy exchange**:
+A specific observation sent to a policy endpoint and the response received. It is evidence of that exchange, independent of the endpoint’s declared capabilities or what the serving replica loaded.

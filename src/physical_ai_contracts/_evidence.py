@@ -1,10 +1,13 @@
 """Inputs to metadata checks and the local filesystem adapter."""
 
+import errno
 import json
 import math
+import os
 import stat
 from collections.abc import Collection, Mapping
 from dataclasses import dataclass, field
+from hashlib import sha256
 from pathlib import Path, PurePosixPath, PureWindowsPath
 
 _MAX_METADATA_BYTES = 8 * 1024 * 1024
@@ -37,6 +40,14 @@ class ArtifactEvidence:
 
 class ArtifactResolutionError(ValueError):
     """An artifact URI could not be resolved or fetched."""
+
+
+class SnapshotLayoutViolation(ValueError):
+    """A snapshot link resolves outside the snapshot and its own blobs."""
+
+
+class LocalEvidenceGap(OSError):
+    """A staged path is published but its local bytes are unavailable."""
 
 
 class OfflineCacheMissError(ArtifactResolutionError):
@@ -143,10 +154,21 @@ def parse_json(data):
 
 
 class EvidenceView:
-    """Keep staged documents separate from claims about the artifact's contents."""
+    """Keep staged documents separate from claims about the artifact's contents.
+
+    A local root laid out as a standard Hugging Face cache snapshot
+    (``…/{models,datasets}--<repo>/snapshots/<revision>/``) is recognized
+    structurally: its file links may resolve into that repository cache's own
+    ``blobs/`` directory in addition to the snapshot tree. A ``blobs`` entry
+    that is itself a link out of the repository cache is not that directory,
+    so links into it are layout violations. Links resolving anywhere else are
+    layout violations too, and no out-of-scope target is ever opened.
+    """
 
     def __init__(self, artifact, file_listing=None, file_listing_complete=False):
         self.root = None
+        self.snapshot_root = False
+        self.blobs_dir = None
         if isinstance(artifact, ArtifactEvidence):
             if file_listing is not None or file_listing_complete:
                 raise ValueError(
@@ -159,12 +181,29 @@ class EvidenceView:
                 raise ValueError(
                     f"Expected a local artifact directory, got {self.root}."
                 )
+            parent = self.root.parent
+            self.snapshot_root = (
+                parent.name == "snapshots"
+                and parent.parent.name.startswith(("models--", "datasets--"))
+            )
+            if self.snapshot_root:
+                # The root is fully resolved, so the repository cache
+                # directory is canonical. Only a blobs entry that still
+                # resolves to a directory named "blobs" inside that cache
+                # widens scope; a crafted link (blobs -> the repository
+                # directory, a sibling, or itself) gets no widened scope.
+                candidate = (parent.parent / "blobs").resolve()
+                if candidate.name == "blobs" and candidate.is_relative_to(
+                    parent.parent
+                ):
+                    self.blobs_dir = candidate
             self.evidence = ArtifactEvidence(
                 file_listing=file_listing,
                 file_listing_complete=file_listing_complete,
             )
         self.files = set()
         self.directories = set()
+        self.inspected = {}
         listing = self.evidence.file_listing
         if self.evidence.file_listing_complete and listing is None:
             raise ValueError(
@@ -189,33 +228,76 @@ class EvidenceView:
         path = self.root / name
         try:
             target = path.resolve()
-        except (
-            RuntimeError
-        ) as exc:  # Path.resolve() raises this for loops on older Python.
+        except RuntimeError as exc:
+            # Path.resolve() raises this for loops on older Python.
+            if self.snapshot_root:
+                raise SnapshotLayoutViolation(
+                    f"Cannot resolve {name!r}: the staged link chain does not "
+                    "resolve inside the snapshot and its blobs."
+                ) from exc
             raise ValueError(
                 f"Cannot resolve {name!r} within the artifact root."
             ) from exc
-        if not target.is_relative_to(self.root):
+        except OSError as exc:
+            if self.snapshot_root and exc.errno == errno.ELOOP:
+                raise SnapshotLayoutViolation(
+                    f"Cannot resolve {name!r}: the staged link chain does not "
+                    "resolve inside the snapshot and its blobs."
+                ) from exc
+            raise
+        if self.snapshot_root:
+            if not (
+                target.is_relative_to(self.root)
+                or (
+                    self.blobs_dir is not None and target.is_relative_to(self.blobs_dir)
+                )
+            ):
+                raise SnapshotLayoutViolation(
+                    f"{name!r} resolves outside the snapshot and its "
+                    "repository cache's blobs."
+                )
+        elif not target.is_relative_to(self.root):
             raise ValueError(f"{name!r} resolves outside the artifact root.")
         return target
+
+    def _published(self, name):
+        """Whether a snapshot stages the path itself, whatever happened to its bytes."""
+        return self.snapshot_root and os.path.lexists(self.root / name)
 
     def knows_name(self, name):
         if name in self.files or name in self.evidence.documents:
             return True
         if self.root is None:
             return False
+        if self._published(name):
+            return True
         try:
             return self._local_path(name).exists()
         except (OSError, ValueError):
             return True  # Let the reader report an inaccessible or invalid entry.
 
     def read(self, name, *, max_bytes=_MAX_METADATA_BYTES):
+        data = self._read_recorded(name, max_bytes=max_bytes)
+        if isinstance(data, bytes):
+            # Digests bind to the bytes the checks consumed, not a reread.
+            self.inspected[name] = sha256(data).hexdigest()
+        return data
+
+    def _read_recorded(self, name, *, max_bytes=_MAX_METADATA_BYTES):
         if self.root is None:
             return self.evidence.documents.get(name)
         try:
             return read_small(self._local_path(name), max_bytes=max_bytes)
         except (FileNotFoundError, NotADirectoryError):
+            if self._published(name):
+                raise LocalEvidenceGap(
+                    f"{name!r} is staged in the snapshot but its bytes are unavailable."
+                )
             return None
+        except OSError as exc:
+            if name in self.files or self._published(name):
+                raise LocalEvidenceGap(f"{name!r} could not be read: {exc}.") from exc
+            raise
 
     def read_model_card(self):
         if self.root is None and self.evidence.model_card is not None:
@@ -233,6 +315,10 @@ class EvidenceView:
         return self.evidence.file_listing_complete and name not in self.files
 
     def presence(self, name, directory=False):
+        if self.root is None and name in self.evidence.documents:
+            # Supplied documents are positive presence evidence even
+            # without a listing.
+            return True
         if self.evidence.file_listing is not None or self.root is None:
             if name in self.files or (directory and name in self.directories):
                 return True
@@ -240,7 +326,17 @@ class EvidenceView:
         try:
             mode = self._local_path(name).stat().st_mode
         except (FileNotFoundError, NotADirectoryError):
+            if self._published(name):
+                raise LocalEvidenceGap(
+                    f"{name!r} is staged in the snapshot but its bytes are unavailable."
+                )
             return False
+        except OSError as exc:
+            if self.snapshot_root:
+                raise LocalEvidenceGap(
+                    f"{name!r} could not be inspected: {exc}."
+                ) from exc
+            raise
         return stat.S_ISREG(mode) or (directory and stat.S_ISDIR(mode))
 
 
@@ -248,6 +344,10 @@ def classify_presence(presence, name, directory=False):
     """Distinguish a missing entry from unavailable or invalid evidence."""
     try:
         present = presence(name, directory)
+    except SnapshotLayoutViolation as exc:
+        return "layout_violation", str(exc)
+    except LocalEvidenceGap as exc:
+        return "unavailable", str(exc)
     except ValueError as exc:
         return "invalid", str(exc)
     except OSError as exc:

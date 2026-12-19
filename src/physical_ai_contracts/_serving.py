@@ -1,0 +1,1042 @@
+"""Expected serving-loader behavior and structured load evidence for a pinned deployment.
+
+The vLLM-Omni target checks what the pinned loader is expected to do with
+a checkpoint's metadata — kept distinct from what the artifact declares
+and from what a serving replica reports having loaded. Pinned source:
+``vllm_omni/diffusion/models/pi05/config.py`` at ``06a2882`` (v0.34.0),
+``load_lerobot_norm_stats`` and ``Pi05Config.from_pretrained``.
+
+Load report (format version 1)
+------------------------------
+
+A serving stack (or its operator) emits one small JSON document about the
+realized load; the library consumes it and never parses serving logs.
+Unknown keys and unsupported versions are rejected. Fields:
+
+- ``format_version``: must be the integer ``1``.
+- ``revision``: the full 40-character lowercase commit SHA the replica
+  loaded, or ``null`` when the producer cannot name it.
+- ``normalizer``: the realized normalization mode (for example
+  ``"IDENTITY"``, ``"MEAN_STD"``, ``"QUANTILES"``), or ``null``. Compared
+  case-insensitively against the checkpoint's declared mode.
+- ``stats_source``: where the replica read stats — a checkpoint-relative
+  path (the preprocessor's ``state_file``) or ``"config.json#/norm_stats"``
+  — or ``null``. Compared against the pinned expected source; v1 does not
+  pin the producer's naming convention, so an unrecognized form stays
+  ``unknown``, never a silent pass.
+- ``fallback_events``: a list of reported event strings (absent means
+  none). v1 does not pin event tokens: any reported event fails closed
+  and nothing softens it.
+
+Example::
+
+    {
+      "format_version": 1,
+      "revision": "3efd000998855926f75083d91bb90b07b993275456482f9e7d1e9f31ff692abe",
+      "normalizer": "IDENTITY",
+      "stats_source": null,
+      "fallback_events": ["identity_normalization_fallback"]
+    }
+
+The operator binding (``replica_binding``) is a separate attestation
+naming the replica the report describes; it is recorded as supplied and
+never inferred or verified. A reported fallback damns the replica
+regardless of policy family.
+"""
+
+import math
+import re
+from collections.abc import Collection, Mapping
+from pathlib import Path
+from struct import error as StructError
+from struct import unpack
+from typing import cast
+
+from ._evidence import (
+    ArtifactEvidence,
+    EvidenceView,
+    LocalEvidenceGap,
+    SnapshotLayoutViolation,
+    relative_path,
+)
+from ._hf import _COMMIT, HubArtifact
+from ._lerobot import (
+    _ALL_STAT_KEYS,
+    _FLOAT_DTYPES,
+    _MAX_STATS_BYTES,
+    _nest_values,
+    _numeric_shape,
+    _processor_checks,
+    _read_native_metadata,
+    _read_processors,
+)
+from ._lerobot import _describe_native_metadata as _describe_meta
+from ._report import CheckResult, Finding, Status, combine_statuses
+from ._resolve import with_sources
+from .reports import CompatibilityReport
+
+_VLLM_OMNI_CANONICAL = "vllm-omni@v0.34.0"
+LOADER_TARGETS = frozenset({_VLLM_OMNI_CANONICAL})
+_HF_MODEL_URI = re.compile(
+    r"^hf://models/([a-zA-Z0-9_.-]+/[a-zA-Z0-9_.-]+)@([0-9a-f]{40})$"
+)
+# The mode table the pinned loader accepts (config.py@06a2882). Modes
+# outside it are rejected at startup; QUANTILE10 and anything else fail
+# this check as an established loader rejection, not an unknown.
+_LOADER_STAT_MODES = {
+    "MEAN_STD": ("mean", "std"),
+    "MIN_MAX": ("min", "max"),
+    "QUANTILES": ("q01", "q99"),
+}
+
+
+def _sidecar_stats(view, name):
+    """Parse ``{feature: {stat: values}}`` from a referenced stats sidecar.
+
+    Mirrors the bounded readers in ``_lerobot`` without the declaration
+    checks. Returns ``(stats, None)`` on success, ``(None, problem)`` when
+    the bytes are present but unusable, and ``(None, None)`` when this
+    reader cannot parse the format (unsupported extension or optional
+    reader missing). Reads are bounded and never raise.
+    """
+    try:
+        data = view.read(name, max_bytes=_MAX_STATS_BYTES)
+    except (
+        LocalEvidenceGap,
+        SnapshotLayoutViolation,
+        OSError,
+        ValueError,
+        RecursionError,
+    ) as exc:
+        return None, str(exc)
+    if data is None:
+        return None, "the sidecar bytes were not supplied"
+    if isinstance(data, str):
+        data = data.encode()
+    if name.endswith(".json"):
+        from ._evidence import parse_json
+
+        try:
+            parsed = parse_json(data)
+        except (ValueError, RecursionError) as exc:
+            return None, str(exc)
+        stats = {}
+        if isinstance(parsed, dict):
+            for feature, values in parsed.items():
+                if not isinstance(values, dict):
+                    continue
+                kept = {
+                    stat: value
+                    for stat, value in values.items()
+                    if stat in _ALL_STAT_KEYS and _numeric_shape(value) is not None
+                }
+                if kept:
+                    stats[feature] = kept
+        if not stats:
+            return None, "the stats file carries no usable stats entries"
+        return stats, None
+    if name.endswith(".safetensors"):
+        try:
+            from safetensors import SafetensorError, deserialize
+        except ImportError:
+            return None, None
+        try:
+            entries = list(deserialize(data))
+        except (ValueError, IndexError, OSError, SafetensorError) as exc:
+            return None, str(exc)
+        stats = {}
+        for key, tensor in entries:
+            feature, _, stat = key.rpartition(".")
+            if not feature or stat not in _ALL_STAT_KEYS:
+                continue
+            code = _FLOAT_DTYPES.get(tensor["dtype"])
+            shape = tensor["shape"]
+            if code is None:
+                return None, None
+            count = 1
+            for dim in shape:
+                if type(dim) is not int or dim < 0:
+                    return None, f"{key!r} has an invalid shape"
+                count *= dim
+            if count == 0:
+                return None, f"{key!r} is empty"
+            try:
+                values = unpack(f"<{count}{code}", tensor["data"])
+            except (ValueError, StructError) as exc:
+                return None, f"{key!r}: {exc}"
+            if not all(math.isfinite(value) for value in values):
+                return None, f"{key!r} contains NaN or infinity"
+            stats.setdefault(feature, {})[stat] = _nest_values(list(values), shape)
+        if not stats:
+            return None, "the sidecar carries no usable stats entries"
+        return stats, None
+    return None, None
+
+
+def _first_normalizer_step(processor):
+    """The first normalizer_processor step, mirroring the pinned loader."""
+    for step in processor.steps or ():
+        if (
+            isinstance(step, dict)
+            and step.get("registry_name") == "normalizer_processor"
+        ):
+            return step
+    return None
+
+
+def _step_info(step):
+    """(action_mode, state_mode, state_file) declared by a normalizer step.
+
+    The pinned loader uppercases norm_map keys and values before lookup;
+    this reader does the same. Inline ``config.stats`` is never read by
+    the loader and is noted separately.
+    """
+    config = step.get("config")
+    config = config if isinstance(config, dict) else {}
+    norm_map = config.get("norm_map")
+    norm_map = norm_map if isinstance(norm_map, dict) else {}
+    modes = {
+        str(key).upper(): str(value).upper()
+        for key, value in norm_map.items()
+        if isinstance(key, str) and isinstance(value, str)
+    }
+    state_file = step.get("state_file")
+    return modes.get("ACTION"), modes.get("STATE"), state_file
+
+
+def _declared_action_mode(description, mode):
+    if mode is not None:
+        return mode
+    setting = description.get("contract", {}).get("normalization_mapping")
+    if isinstance(setting, dict) and isinstance(setting.get("value"), dict):
+        value = setting["value"].get("ACTION")
+        if isinstance(value, str):
+            return value.upper()
+    return None
+
+
+def _feature_width(description, name):
+    for feature in description["features"]:
+        if feature["name"] == name and isinstance(feature.get("shape"), list):
+            return feature["shape"][0] if feature["shape"] else None
+    return None
+
+
+def _validate_feature_stats(stats, feature, mode, width):
+    """Problems that keep the pinned loader from using these stats.
+
+    The pinned loader raises at startup when a declared mode is
+    unrecognized or a required stat key is missing for either feature it
+    normalizes (observation.state and action). Returns (problems,
+    established_rejection): a rejection the loader provably raises fails;
+    unestablished behavior stays unknown.
+    """
+    if mode is None:
+        return [f"the {feature} normalization mode is not established"], False
+    if mode == "IDENTITY":
+        return [], False
+    if mode not in _LOADER_STAT_MODES:
+        return [f"the pinned loader rejects the {feature} mode {mode!r}"], True
+    required = _LOADER_STAT_MODES[mode]
+    entries = stats.get(feature)
+    if not isinstance(entries, dict) or not entries:
+        return [f"the sidecar carries no {feature} stats"], False
+    problems = []
+    for key in required:
+        shape = _numeric_shape(entries.get(key))
+        if shape is None or shape == ():
+            problems.append(f"{feature} lacks the {mode} key {key!r}")
+        elif width is not None and shape[0] != width:
+            problems.append(
+                f"the {feature} {key} width {shape[0]} does not match the "
+                f"declared width {width}"
+            )
+    return problems, False
+
+
+def _check_loader_expectation(view, native, description, processors) -> CheckResult:
+    """Expected vLLM-Omni v0.34.0 loader behavior, from mounted metadata.
+
+    Pinned source: ``vllm_omni/diffusion/models/pi05/config.py`` at
+    ``06a2882`` (v0.34.0), ``load_lerobot_norm_stats``. The loader takes
+    the first ``normalizer_processor`` step of the preprocessor, reads its
+    ``state_file`` as safetensors (inline ``config.json`` ``norm_stats``
+    take precedence), uppercases ``norm_map`` entries, and requires the
+    stat keys for both ``observation.state`` and ``action``; without a
+    usable stats source it silently falls back to identity normalization.
+    """
+    label = f"Expected loader behavior ({_VLLM_OMNI_CANONICAL})"
+    policy_type = description.get("policy_type")
+    config = native.data if isinstance(native.data, dict) else {}
+    findings: list[Finding] = []
+    status: Status
+
+    if policy_type is None:
+        findings.append(
+            Finding(
+                "unknown",
+                "loader_policy_type_unknown",
+                "config.json#/type",
+                (
+                    "The checkpoint does not declare a policy type; the "
+                    "pinned loader would default it to pi05"
+                ),
+                detail=(
+                    "The pinned loader treats a missing type as pi05; the "
+                    "expected behavior cannot be established without it."
+                ),
+            )
+        )
+        return CheckResult("loader_expectation", label, "unknown", tuple(findings))
+    if policy_type != "pi05":
+        return CheckResult(
+            "loader_expectation",
+            label,
+            "not_applicable",
+            (
+                Finding(
+                    "not_applicable",
+                    "loader_target_not_applicable",
+                    "config.json#/type",
+                    (
+                        "The pinned loader target checks pi05 checkpoints; "
+                        f"this one declares {policy_type!r}"
+                    ),
+                    remediation="Omit the target for generic checks.",
+                ),
+            ),
+        )
+
+    preprocessor, postprocessor = processors[0], processors[1]
+    pre_step = _first_normalizer_step(preprocessor)
+    pre_action_mode = pre_state_mode = None
+    pre_state = None
+    if pre_step is not None:
+        pre_action_mode, pre_state_mode, pre_state = _step_info(pre_step)
+    action_mode = _declared_action_mode(description, pre_action_mode)
+
+    def note_unread_stats():
+        state_file = inline = None
+        for step in postprocessor.steps or ():
+            if not isinstance(step, dict):
+                continue
+            if isinstance(step.get("state_file"), str):
+                state_file = step["state_file"]
+            config_ = step.get("config")
+            if (
+                isinstance(config_, dict)
+                and isinstance(config_.get("stats"), dict)
+                and config_["stats"]
+            ):
+                inline = True
+        if state_file or inline:
+            where = "state_file" if state_file else "inline stats"
+            findings.append(
+                Finding(
+                    "unknown",
+                    "stats_not_read_by_loader",
+                    "policy_postprocessor.json",
+                    (
+                        "The checkpoint carries action stats the pinned "
+                        "loader does not read"
+                    ),
+                    detail=(
+                        "The pinned loader reads action stats only from the "
+                        f"preprocessor's state_file; the postprocessor's "
+                        f"{where} are never applied to served actions."
+                    ),
+                    target=state_file or "policy_postprocessor.json#/steps",
+                )
+            )
+
+    if isinstance(config.get("norm_stats"), dict):
+        # The loader's first-precedence source; this check does not
+        # validate it, so the realized behavior is not established.
+        findings.append(
+            Finding(
+                "unknown",
+                "loader_stats_inline",
+                "config.json#/norm_stats",
+                (
+                    "The checkpoint carries inline norm_stats the pinned "
+                    "loader reads directly"
+                ),
+                detail=(
+                    "The pinned loader takes inline norm_stats from "
+                    "config.json before the preprocessor state_file; this "
+                    "check does not validate them."
+                ),
+            )
+        )
+        status = "unknown"
+    elif pre_state is None or not isinstance(pre_state, str) or not pre_state:
+        if (
+            pre_step is not None
+            and "state_file" in pre_step
+            and (
+                not isinstance(pre_step["state_file"], str)
+                or not pre_step["state_file"]
+            )
+        ):
+            findings.append(
+                Finding(
+                    "unknown",
+                    "loader_state_file_invalid",
+                    "policy_preprocessor.json#/state_file",
+                    "The preprocessor state_file reference is not a usable path",
+                )
+            )
+            status = "unknown"
+        elif (
+            action_mode not in (None, "IDENTITY")
+            and action_mode not in _LOADER_STAT_MODES
+        ):
+            findings.append(
+                Finding(
+                    "fail",
+                    "loader_mode_unsupported",
+                    "policy_preprocessor.json#/config/norm_map",
+                    (
+                        f"The pinned loader rejects the action mode "
+                        f"{action_mode!r} at startup"
+                    ),
+                    remediation="Export with a mode the pinned loader supports.",
+                )
+            )
+            status = "fail"
+        elif action_mode is None:
+            findings.append(
+                Finding(
+                    "unknown",
+                    "loader_action_mode_unknown",
+                    "policy_preprocessor.json",
+                    (
+                        "The action normalization mode is not established; "
+                        "the loader's realized behavior is unknown"
+                    ),
+                    remediation="Declare the mode or supply a preprocessor state_file.",
+                )
+            )
+            status = "unknown"
+        elif action_mode == "IDENTITY":
+            findings.append(
+                Finding(
+                    "pass",
+                    "expected_identity_passthrough",
+                    "policy_preprocessor.json#/config/norm_map",
+                    (
+                        "Serving with the pinned loader is expected to pass "
+                        "actions through unnormalized; the artifact declares "
+                        "identity normalization"
+                    ),
+                )
+            )
+            status = "pass"
+        else:
+            # The pinned loader returns no stats without a preprocessor
+            # state_file and silently falls back to identity normalization.
+            findings.append(
+                Finding(
+                    "fail",
+                    "expected_identity_fallback",
+                    "policy_preprocessor.json#/steps",
+                    (
+                        "Serving with the pinned loader is expected to fall "
+                        "back to identity normalization for actions"
+                    ),
+                    detail=(
+                        "The pinned loader reads action stats only from the "
+                        "preprocessor's state_file; this preprocessor "
+                        "declares none."
+                    ),
+                    remediation=(
+                        "Export the preprocessor with a fitted state_file, "
+                        "or expect degenerate served actions."
+                    ),
+                )
+            )
+            note_unread_stats()
+            status = "fail"
+    else:
+        target = relative_path(pre_state)
+        if target is None:
+            findings.append(
+                Finding(
+                    "unknown",
+                    "loader_state_file_invalid",
+                    "policy_preprocessor.json#/state_file",
+                    "The preprocessor state_file reference is not a usable path",
+                    remediation="Use a relative path below the checkpoint root.",
+                )
+            )
+            status = "unknown"
+        elif not target.endswith(".safetensors"):
+            findings.append(
+                Finding(
+                    "unknown",
+                    "loader_state_file_format",
+                    "policy_preprocessor.json#/state_file",
+                    "The pinned loader reads the state_file as safetensors",
+                    detail=(
+                        f"The state_file {target!r} is not a safetensors "
+                        "file; the pinned loader fails to read it at startup."
+                    ),
+                    target=target,
+                )
+            )
+            status = "unknown"
+        else:
+            stats, problem = _sidecar_stats(view, target)
+            if stats is None and problem is None:
+                findings.append(
+                    Finding(
+                        "unknown",
+                        "loader_stats_unreadable",
+                        target,
+                        (
+                            "The preprocessor stats sidecar is present but "
+                            "this reader cannot parse it"
+                        ),
+                        detail=(
+                            "The optional stats reader is not installed or "
+                            "the sidecar carries a dtype this reader cannot "
+                            "decode; the loader's realized behavior cannot "
+                            "be established from this evidence."
+                        ),
+                        target=target,
+                    )
+                )
+                status = "unknown"
+            elif stats is None:
+                findings.append(
+                    Finding(
+                        "unknown",
+                        "loader_stats_unreadable",
+                        target,
+                        "The preprocessor stats sidecar could not be read",
+                        detail=problem,
+                        target=target,
+                    )
+                )
+                status = "unknown"
+            else:
+                problems, rejected = _validate_feature_stats(
+                    stats, "action", action_mode, _feature_width(description, "action")
+                )
+                state_problems, state_rejected = _validate_feature_stats(
+                    stats,
+                    "observation.state",
+                    pre_state_mode,
+                    _feature_width(description, "observation.state"),
+                )
+                problems += state_problems
+                if problems:
+                    code = (
+                        "loader_mode_unsupported"
+                        if (rejected or state_rejected)
+                        else "loader_stats_incomplete"
+                    )
+                    status = "fail" if (rejected or state_rejected) else "unknown"
+                    findings.append(
+                        Finding(
+                            status,
+                            code,
+                            target,
+                            "The preprocessor stats do not establish usable loader behavior",
+                            detail="; ".join(problems) + ".",
+                            target=target,
+                        )
+                    )
+                else:
+                    findings.append(
+                        Finding(
+                            "pass",
+                            "expected_normalization_engaged",
+                            "policy_preprocessor.json#/state_file",
+                            (
+                                "Serving with the pinned loader is expected "
+                                "to apply the declared normalization"
+                            ),
+                            detail=(
+                                f"The preprocessor state_file {target!r} "
+                                "carries usable stats for the features the "
+                                "loader normalizes"
+                                + (
+                                    f" ({action_mode} for actions)"
+                                    if action_mode
+                                    else ""
+                                )
+                                + "."
+                            ),
+                        )
+                    )
+                    status = "pass"
+    return CheckResult("loader_expectation", label, status, tuple(findings))
+
+
+def _pinned_revision(checkpoint_input, hub):
+    """The pinned revision for load-report comparison.
+
+    Hub inputs carry their resolved commit; a replayed ``ArtifactEvidence``
+    bundle carries its pinned ``hf://`` URI. Local roots and unpinned
+    bundles establish no revision, and none is invented.
+    """
+    if hub is not None:
+        return hub.revision
+    if isinstance(checkpoint_input, ArtifactEvidence):
+        uri = checkpoint_input.uri
+        if isinstance(uri, str):
+            match = _HF_MODEL_URI.fullmatch(uri)
+            if match is not None:
+                return match.group(2)
+    return None
+
+
+def check_vllm_omni_loader(
+    checkpoint_input: ArtifactEvidence | Path,
+    hub: HubArtifact | None,
+    *,
+    checkpoint_file_listing: Collection[str] | None = None,
+    checkpoint_file_listing_complete: bool = False,
+    target_options: Mapping[str, object] | None = None,
+) -> CompatibilityReport:
+    """Check expected vLLM-Omni v0.34.0 loader behavior for a checkpoint.
+
+    Reads only the mounted checkpoint metadata: what the artifact declares
+    (its own checks), what the pinned loader is expected to do with those
+    declarations (the ``loader_expectation`` check), and, when a serving
+    producer supplies one, what a replica reports having loaded (the
+    ``reported_load`` check, with the operator's replica binding recorded
+    as supplied and never inferred). No weights, no serving, no network.
+    """
+    options: Mapping[str, object] = dict(target_options or {})
+    unknown_options = set(options) - {"load_report", "replica_binding"}
+    if unknown_options:
+        raise ValueError(
+            f"Target {_VLLM_OMNI_CANONICAL!r} accepts only load_report and "
+            f"replica_binding options; got {sorted(unknown_options)}."
+        )
+    load_report = None
+    if "load_report" in options:
+        load_report = _parse_load_report(options["load_report"])
+    binding = options.get("replica_binding")
+    if binding is not None and (not isinstance(binding, str) or not binding.strip()):
+        raise ValueError("replica_binding must be a nonempty string.")
+    view = EvidenceView(
+        checkpoint_input, checkpoint_file_listing, checkpoint_file_listing_complete
+    )
+    native = _read_native_metadata(view, "checkpoint")
+    description = _describe_meta(view, native)
+    processors = _read_processors(view)
+    checks: list[CheckResult] = [
+        CheckResult(
+            "artifact_metadata",
+            "Artifact declarations",
+            "pass" if description["format"] else "unknown",
+            tuple(description["findings"]),
+        )
+    ]
+    checks.extend(_processor_checks(processors, view, view.presence))
+    checks.append(_check_loader_expectation(view, native, description, processors))
+    checks.append(
+        _check_reported_load(
+            load_report,
+            _declared_action_mode_of(processors, description),
+            _expected_stats_source(native.data, processors),
+            _pinned_revision(checkpoint_input, hub),
+        )
+    )
+    checks.append(_check_replica_binding(binding))
+    serialized = [check.as_dict() for check in checks]
+    report = {
+        "target": _VLLM_OMNI_CANONICAL,
+        "status": combine_statuses(check.status for check in checks),
+        "checks": serialized,
+        "findings": [finding for check in serialized for finding in check["findings"]],
+        "setting_sources": {},
+        "assumptions": [],
+        "configuration": None,
+        "served_load": {
+            "report": load_report,
+            "binding": binding,
+        },
+    }
+    return cast(
+        CompatibilityReport,
+        with_sources(report, checkpoint=hub),
+    )
+
+
+_LOAD_REPORT_VERSION = 1
+_LOAD_REPORT_KEYS = frozenset(
+    {"format_version", "revision", "normalizer", "stats_source", "fallback_events"}
+)
+
+
+def _parse_load_report(record):
+    """Validate one producer's structured load report.
+
+    The format is deliberately small and versioned like the handoff
+    record; readers reject unsupported versions instead of guessing at
+    newer layouts.
+    """
+    if not isinstance(record, Mapping):
+        raise TypeError("The load report must be a JSON object.")
+    unknown = set(record) - _LOAD_REPORT_KEYS
+    if unknown:
+        raise ValueError(f"Unknown load report keys: {sorted(unknown)}.")
+    version = record.get("format_version")
+    if type(version) is not int or version != _LOAD_REPORT_VERSION:
+        raise ValueError(
+            f"Unsupported load report format version: {version!r}; "
+            f"expected {_LOAD_REPORT_VERSION}."
+        )
+    revision = record.get("revision")
+    if revision is not None and (
+        not isinstance(revision, str) or _COMMIT.fullmatch(revision) is None
+    ):
+        raise ValueError("The load report revision must be a full commit SHA or null.")
+    normalizer = record.get("normalizer")
+    if normalizer is not None and (
+        not isinstance(normalizer, str) or not normalizer.strip()
+    ):
+        raise ValueError(
+            "The load report normalizer must be a nonempty string or null."
+        )
+    stats_source = record.get("stats_source")
+    if stats_source is not None and (
+        not isinstance(stats_source, str) or not stats_source.strip()
+    ):
+        raise ValueError(
+            "The load report stats source must be a nonempty string or null."
+        )
+    events = record.get("fallback_events")
+    if "fallback_events" in record and events is None:
+        raise ValueError("The load report fallback events must be a list of strings.")
+    if events is None:
+        events = []
+    if not isinstance(events, list) or any(
+        not isinstance(event, str) or not event.strip() for event in events
+    ):
+        raise ValueError("The load report fallback events must be a list of strings.")
+    return {
+        "format_version": _LOAD_REPORT_VERSION,
+        "revision": revision,
+        "normalizer": normalizer,
+        "stats_source": stats_source,
+        "fallback_events": list(events),
+    }
+
+
+def _expected_stats_source(native_data, processors):
+    """Where the pinned loader is expected to read stats, or None.
+
+    Mirrors the precedence in ``_check_loader_expectation``: inline
+    ``config.json`` ``norm_stats`` first, then the first normalizer
+    step's ``state_file``.
+    """
+    if isinstance(native_data, dict) and isinstance(
+        native_data.get("norm_stats"), dict
+    ):
+        return "config.json#/norm_stats"
+    pre_step = _first_normalizer_step(processors[0])
+    if pre_step is not None and isinstance(pre_step.get("state_file"), str):
+        target = relative_path(pre_step["state_file"])
+        if target is not None:
+            return target
+    return None
+
+
+def _check_stats_source(reported, expected, declared_mode):
+    """Findings for the reported stats source, and an outcome."""
+    if reported is None:
+        return (
+            Finding(
+                "unknown",
+                "load_stats_source_unknown",
+                "load_report.stats_source",
+                "The report does not name the stats source",
+            ),
+            "unknown",
+        )
+    if expected is None:
+        if declared_mode == "IDENTITY":
+            return (
+                Finding(
+                    "fail",
+                    "load_stats_source_mismatch",
+                    "load_report.stats_source",
+                    (
+                        f"The replica reports reading stats from {reported!r} "
+                        "while the checkpoint declares identity normalization"
+                    ),
+                    remediation=(
+                        "Check that the replica loaded this checkpoint's metadata."
+                    ),
+                ),
+                "fail",
+            )
+        return (
+            Finding(
+                "unknown",
+                "load_stats_source_unconfirmed",
+                "load_report.stats_source",
+                (
+                    f"The report names stats source {reported!r} but this "
+                    "checkpoint establishes no expected source to compare"
+                ),
+            ),
+            "unknown",
+        )
+    if "#" in reported:
+        # Pointer forms: v1 pins only the inline-config label; other
+        # pointer vocabularies stay unconfirmed rather than failing.
+        if reported == "config.json#/norm_stats":
+            if expected == "config.json#/norm_stats":
+                return None, "pass"
+            return (
+                Finding(
+                    "fail",
+                    "load_stats_source_mismatch",
+                    "load_report.stats_source",
+                    (
+                        "The replica reports reading inline config norm_stats "
+                        f"while the checkpoint's expected source is {expected!r}"
+                    ),
+                    remediation=(
+                        "Check that the replica loaded this checkpoint's metadata."
+                    ),
+                ),
+                "fail",
+            )
+        return (
+            Finding(
+                "unknown",
+                "load_stats_source_unconfirmed",
+                "load_report.stats_source",
+                (
+                    f"The reported stats source {reported!r} does not match "
+                    f"the expected {expected!r}; v1 does not pin the "
+                    "producer's naming convention"
+                ),
+            ),
+            "unknown",
+        )
+    reported_path = relative_path(reported)
+    if reported_path is None:
+        return (
+            Finding(
+                "unknown",
+                "load_stats_source_unconfirmed",
+                "load_report.stats_source",
+                (
+                    f"The reported stats source {reported!r} is not a "
+                    "checkpoint-relative path"
+                ),
+            ),
+            "unknown",
+        )
+    if reported_path == expected:
+        return None, "pass"
+    return (
+        Finding(
+            "fail",
+            "load_stats_source_mismatch",
+            "load_report.stats_source",
+            (
+                f"The replica reports reading stats from {reported!r} "
+                f"while the checkpoint's expected source is {expected!r}"
+            ),
+            remediation=("Check that the replica loaded this checkpoint's metadata."),
+        ),
+        "fail",
+    )
+
+
+def _declared_action_mode_of(processors, description):
+    pre_step = _first_normalizer_step(processors[0])
+    mode = None
+    if pre_step is not None:
+        mode, _, _ = _step_info(pre_step)
+    return _declared_action_mode(description, mode)
+
+
+def _check_reported_load(
+    report, declared_mode, expected_source, pinned_revision
+) -> CheckResult:
+    """Compare the replica's reported load against the declarations.
+
+    The report is supplied evidence about one replica, compared
+    client-side: revision, normalizer, and stats source against the
+    checkpoint's declarations and the pinned expected behavior, with
+    mismatches named per field. A reported fallback cannot be overridden
+    by anything the artifact declares or any other check; a clean
+    handshake elsewhere never softens it.
+    """
+    label = "Reported serving load"
+    if report is None:
+        return CheckResult(
+            "reported_load",
+            label,
+            "unknown",
+            (
+                Finding(
+                    "unknown",
+                    "load_report_missing",
+                    "target_options.load_report",
+                    "No structured load evidence was supplied; what the replica loaded stays unknown",
+                    remediation=(
+                        "Supply the serving stack's load report to compare "
+                        "the realized load."
+                    ),
+                ),
+            ),
+        )
+    findings: list[Finding] = []
+    outcomes: list[Status] = []
+    revision = report["revision"]
+    if revision is None:
+        findings.append(
+            Finding(
+                "unknown",
+                "load_revision_unknown",
+                "load_report.revision",
+                "The report does not name the loaded revision",
+            )
+        )
+        outcomes.append("unknown")
+    elif pinned_revision is None:
+        findings.append(
+            Finding(
+                "unknown",
+                "load_revision_unconfirmed",
+                "load_report.revision",
+                (
+                    f"The report names revision {revision!r} but this "
+                    "checkpoint supplies no pinned revision to compare"
+                ),
+            )
+        )
+        outcomes.append("unknown")
+    elif revision != pinned_revision:
+        findings.append(
+            Finding(
+                "fail",
+                "load_revision_mismatch",
+                "load_report.revision",
+                (
+                    f"The report names revision {revision!r} while the "
+                    f"inspected checkpoint is {pinned_revision!r}"
+                ),
+                remediation="Check that the report describes this checkpoint's replica.",
+            )
+        )
+        outcomes.append("fail")
+    else:
+        outcomes.append("pass")
+    reported_mode = report["normalizer"]
+    if reported_mode is None:
+        findings.append(
+            Finding(
+                "unknown",
+                "load_normalizer_unknown",
+                "load_report.normalizer",
+                "The report does not name the realized normalizer",
+            )
+        )
+        outcomes.append("unknown")
+    elif declared_mode is None:
+        findings.append(
+            Finding(
+                "unknown",
+                "load_normalizer_unconfirmed",
+                "load_report.normalizer",
+                (
+                    f"The report names normalizer {reported_mode!r} but the "
+                    "checkpoint does not declare a mode to compare"
+                ),
+            )
+        )
+        outcomes.append("unknown")
+    elif reported_mode.upper() != declared_mode:
+        findings.append(
+            Finding(
+                "fail",
+                "load_normalizer_mismatch",
+                "load_report.normalizer",
+                (
+                    f"The replica reports {reported_mode!r} normalization "
+                    f"while the checkpoint declares {declared_mode!r}"
+                ),
+                remediation=(
+                    "Check that the replica loaded this checkpoint's "
+                    "processor metadata."
+                ),
+            )
+        )
+        outcomes.append("fail")
+    else:
+        outcomes.append("pass")
+    for event in report["fallback_events"]:
+        findings.append(
+            Finding(
+                "fail",
+                "load_fallback_reported",
+                "load_report.fallback_events",
+                "The replica reports a normalization fallback event",
+                detail=f"{event!r}",
+                remediation=(
+                    "A reported fallback cannot be overridden by a clean "
+                    "handshake or well-formed actions; investigate the "
+                    "serving load."
+                ),
+            )
+        )
+        outcomes.append("fail")
+    source_finding, source_outcome = _check_stats_source(
+        report["stats_source"], expected_source, declared_mode
+    )
+    if source_finding is not None:
+        findings.append(source_finding)
+    outcomes.append(source_outcome)
+    status = combine_statuses(outcomes)
+    return CheckResult("reported_load", label, status, tuple(findings))
+
+
+def _check_replica_binding(binding) -> CheckResult:
+    """Record the operator's attestation; never infer or verify it."""
+    if binding is None:
+        return CheckResult(
+            "replica_binding",
+            "Replica binding",
+            "unknown",
+            (
+                Finding(
+                    "unknown",
+                    "replica_binding_unknown",
+                    "target_options.replica_binding",
+                    "No operator attestation binds the load report to a replica",
+                    remediation=(
+                        "Supply the replica reference so the report's "
+                        "subject is recorded."
+                    ),
+                ),
+            ),
+        )
+    return CheckResult(
+        "replica_binding",
+        "Replica binding",
+        "pass",
+        (
+            Finding(
+                "pass",
+                "replica_binding_recorded",
+                "target_options.replica_binding",
+                (f"The operator attests the report describes replica {binding!r}"),
+                detail=(
+                    "Recorded as supplied; the attestation is never inferred "
+                    "or verified."
+                ),
+            ),
+        ),
+    )

@@ -17,6 +17,7 @@ def _libero_padding(policy, slots) -> bool | None:
     if not numbered and type(count) is int and count == 0:
         return None
     resolution = policy.get("image_resolution", [224, 224])
+    pad = features.get(_PAD_SLOT)
     return (
         _PAD_SLOT in slots
         and slots <= _LIBERO_CAMERAS | {_PAD_SLOT}
@@ -26,7 +27,8 @@ def _libero_padding(policy, slots) -> bool | None:
         and len(resolution) == 2
         and all(type(n) is int and n > 0 for n in resolution)
         and numbered == {_PAD_SLOT}
-        and features[_PAD_SLOT].get("shape") == [3, *resolution]
+        and isinstance(pad, dict)
+        and pad.get("shape") == [3, *resolution]
     )
 
 

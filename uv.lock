@@ -651,12 +651,16 @@ hf = [
 model-card = [
     { name = "pyyaml" },
 ]
+probe = [
+    { name = "msgpack" },
+]
 stats = [
     { name = "safetensors" },
 ]
 
 [package.dev-dependencies]
 dev = [
+    { name = "msgpack" },
     { name = "pip-audit" },
     { name = "pytest" },
     { name = "pytest-cov" },
@@ -666,15 +670,17 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "huggingface-hub", marker = "extra == 'hf'", specifier = ">=1.31,<3" },
+    { name = "msgpack", marker = "extra == 'probe'", specifier = ">=1.0" },
     { name = "pyyaml", marker = "extra == 'hf'", specifier = ">=6.0.1" },
     { name = "pyyaml", marker = "extra == 'model-card'", specifier = ">=6.0.1" },
     { name = "safetensors", marker = "extra == 'hf'", specifier = ">=0.5" },
     { name = "safetensors", marker = "extra == 'stats'", specifier = ">=0.5" },
 ]
-provides-extras = ["hf", "model-card", "stats"]
+provides-extras = ["hf", "model-card", "probe", "stats"]
 
 [package.metadata.requires-dev]
 dev = [
+    { name = "msgpack", specifier = ">=1.0" },
     { name = "pip-audit" },
     { name = "pytest" },
     { name = "pytest-cov" },

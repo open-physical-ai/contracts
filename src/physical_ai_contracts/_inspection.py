@@ -13,6 +13,7 @@ from .reports import (
     ArtifactKind,
     DescriptionReport,
     ValidationReport,
+    with_producer,
 )
 
 
@@ -90,6 +91,10 @@ def _validate(
         artifact,
         kind=kind,
         offline=offline,
+        # Hub inputs fetch the small referenced stats sidecars (bounded,
+        # metadata-only) so validation can check their content; local roots
+        # and supplied evidence read only what the caller staged.
+        inspect_stats=True,
         has_manual_listing=file_listing is not None or file_listing_complete,
     )
     report = _validate_native(
@@ -99,7 +104,7 @@ def _validate(
         file_listing_complete=file_listing_complete,
         adapter_base_revision=adapter_base_revision,
     )
-    return cast(ValidationReport, with_sources(report, artifact=hub))
+    return cast(ValidationReport, with_producer(with_sources(report, artifact=hub)))
 
 
 def validate(
@@ -125,9 +130,13 @@ def validate(
             Records your selection without fetching the base.
 
     Returns:
-        Overall status, individual checks, and findings. Hub inputs include
-        the inspected commit under ``sources``. The check does not open
-        referenced assets or verify their bytes.
+        Overall status, individual checks, and findings. ``inspected`` maps
+        checkpoint-relative paths to SHA-256 digests for the metadata bytes
+        this validation actually read; it is not a full checkpoint
+        inventory. Hub inputs include the inspected commit under
+        ``sources``. The check reads supported referenced stats sidecars
+        with bounded reads; it does not open other referenced assets,
+        weights, or verify payload bytes.
     """
     return _validate(
         artifact,

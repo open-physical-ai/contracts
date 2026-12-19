@@ -2,6 +2,7 @@ import json
 from struct import pack
 
 import pytest
+from conftest import build_stats_safetensors
 
 from physical_ai_contracts import (
     ArtifactEvidence,
@@ -90,50 +91,15 @@ def test_describe_hub_metadata_and_replay_offline(tmp_path, monkeypatch, capsys)
     assert json.loads(capsys.readouterr().out) == cold
 
 
-@pytest.fixture
-def hub_repos(tmp_path, monkeypatch):
-    from huggingface_hub import constants
-
-    monkeypatch.setattr(constants, "HF_HUB_CACHE", str(tmp_path / "cache"))
-    monkeypatch.setattr(constants, "HF_HUB_OFFLINE", False)
-    repositories = {}
-    requests = []
-
-    def repo_info(_self, repo_id, *, repo_type, revision):
-        commit = repositories[repo_type, repo_id][0]
-        assert revision in (None, "release", commit)
-        return type("Repo", (), {"sha": commit})()
-
-    def list_repo_tree(_self, repo_id, *, repo_type, revision, recursive):
-        pin, files = repositories[repo_type, repo_id]
-        assert revision == pin and recursive
-        for name, value in files.items():
-            yield hub.RepoFile(
-                path=name, size=10**10 if value is None else len(value), oid="a" * 40
-            )
-
-    def download(repo_id, filename, *, repo_type, revision, local_files_only, **_):
-        pin, files = repositories[repo_type, repo_id]
-        assert pin == revision
-        requests.append(filename)
-        path = tmp_path / "downloads" / repo_type / repo_id / filename
-        if not local_files_only:
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_bytes(files[filename])  # Fails if a payload is requested.
-        return str(path)
-
-    monkeypatch.setattr(hub.HfApi, "repo_info", repo_info)
-    monkeypatch.setattr(hub.HfApi, "list_repo_tree", list_repo_tree)
-    monkeypatch.setattr(hub, "hf_hub_download", download)
-    return repositories, requests
-
-
 @pytest.mark.parametrize("sidecar_present", [True, False])
 def test_validate_uses_the_pinned_file_listing(
     tmp_path, hub_repos, capsys, sidecar_present
 ):
     repositories, requests = hub_repos
     sidecar = "stats/input.safetensors"
+    stats = build_stats_safetensors(
+        {"observation.state.mean": [0.0] * 8, "observation.state.std": [1.0] * 8}
+    )
     files = {
         "config.json": b'{"type":"pi05"}',
         "policy_preprocessor.json": json.dumps(
@@ -149,7 +115,9 @@ def test_validate_uses_the_pinned_file_listing(
     for name, data in files.items():
         (staged / name).write_bytes(data)
     if sidecar_present:
-        files[sidecar] = None
+        files[sidecar] = stats
+        (staged / sidecar).parent.mkdir()
+        (staged / sidecar).write_bytes(stats)
     repositories["model", "org/model"] = COMMIT, files
     assert main(["validate", MODEL, "--format", "json"]) == (
         0 if sidecar_present else 1
@@ -159,11 +127,56 @@ def test_validate_uses_the_pinned_file_listing(
     assert report == validate(
         staged, file_listing=list(files), file_listing_complete=True
     )
-    assert set(requests) == {"config.json", "policy_preprocessor.json"}
+    assert set(requests) == {
+        "config.json",
+        "policy_preprocessor.json",
+        *({sidecar} if sidecar_present else ()),
+    }
     if not sidecar_present:
         assert "processor_reference_missing" in {
             finding["code"] for finding in report["findings"]
         }
+
+
+def test_validate_fetches_and_checks_a_referenced_json_sidecar(hub_repos, capsys):
+    repositories, requests = hub_repos
+    sidecar = "norm.json"
+    repositories["model", "org/model"] = (
+        COMMIT,
+        {
+            "config.json": b'{"type":"pi05"}',
+            "policy_preprocessor.json": json.dumps(
+                {
+                    "steps": [
+                        {
+                            "registry_name": "normalizer_processor",
+                            "config": {
+                                "features": {
+                                    "observation.state": {
+                                        "type": "STATE",
+                                        "shape": [8],
+                                    }
+                                },
+                                "norm_map": {"STATE": "MEAN_STD"},
+                            },
+                            "state_file": sidecar,
+                        }
+                    ]
+                }
+            ).encode(),
+            sidecar: json.dumps(
+                {"observation.state": {"mean": [0.0] * 8, "std": [1.0] * 8}}
+            ).encode(),
+            "model.safetensors": None,
+        },
+    )
+
+    assert main(["validate", MODEL, "--format", "json"]) == 0
+
+    assert set(requests) == {"config.json", "policy_preprocessor.json", sidecar}
+    report = json.loads(capsys.readouterr().out)
+    assert report["status"] == "pass"
+    assert report["findings"] == []
 
 
 def test_compatibility_pins_remote_inputs_without_emitting_cache_paths(
@@ -974,7 +987,14 @@ def test_cli_check_compatibility_vla_eval_over_hub_uri(hub_repos, capsys):
                 }
             ).encode(),
             "model.safetensors": None,
-            "norm.safetensors": None,
+            "norm.safetensors": build_stats_safetensors(
+                {
+                    "observation.state.mean": [0.0] * 8,
+                    "observation.state.std": [1.0] * 8,
+                    "action.mean": [0.0] * 7,
+                    "action.std": [1.0] * 7,
+                }
+            ),
         },
     )
     assert (
