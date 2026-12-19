@@ -43,3 +43,9 @@ Semantics the report participates in:
 - Artifact declarations, expected loader behavior, and the reported load
   stay separate check results; the report says what the replica reports,
   not what the library verified.
+- Revision comparison anchors on the inspected checkpoint's pinned
+  revision: `hf://` inputs use their resolved commit, and an
+  `ArtifactEvidence` bundle must carry the pinned URI
+  (`hf://models/org/model@<commit>`, exactly as `fetch_hub` produces) for
+  the revision to be comparable. A local root or unpinned bundle keeps
+  the revision unconfirmed (`unknown`), never a mismatch.
