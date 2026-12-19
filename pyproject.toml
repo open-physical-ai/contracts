@@ -2,11 +2,27 @@
 name = "physical-ai-contracts"
 description = "Metadata checks for Physical AI artifacts"
 readme = "README.md"
+authors = [{ name = "Open Physical AI" }]
+keywords = ["robotics", "physical-ai", "metadata", "evaluation", "lerobot"]
+classifiers = [
+  "Development Status :: 3 - Alpha",
+  "Intended Audience :: Developers",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
+  "Topic :: Scientific/Engineering :: Artificial Intelligence",
+]
 requires-python = ">=3.11"
 license = "Apache-2.0"
 license-files = ["LICENSE"]
 dynamic = ["version"]
 dependencies = []
+
+[project.urls]
+Homepage = "https://github.com/open-physical-ai/contracts"
+Repository = "https://github.com/open-physical-ai/contracts"
+Issues = "https://github.com/open-physical-ai/contracts/issues"
 
 [project.scripts]
 paitool = "physical_ai_contracts._cli:main"

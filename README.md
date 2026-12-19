@@ -181,11 +181,16 @@ produce installable artifacts, run `make build` (wheel and sdist land in
 `dist/`, each carrying the exact version metadata; a test asserts the
 built metadata matches the VCS-derived version). The first build fetches
 the pinned build backends from PyPI; later builds reuse the uv cache.
-Publishing to an index is a deliberate human step, not part of the build:
-tag the release, build, and upload from the tag. In a development
-checkout, the installed package may still report the version from the
-last `uv sync` rather than the current commit; pin from built artifacts
-or a published index for reproducibility.
+In a development checkout, the installed package may still report the
+version from the last `uv sync` rather than the current commit; pin from
+built artifacts or a published index for reproducibility.
+
+Publishing is a deliberate human step: register the repository as a PyPI
+Trusted Publisher (project `physical-ai-contracts`, owner
+`open-physical-ai`, repository `contracts`, workflow `publish.yml`), then
+push a `v*` tag — the Publish workflow builds from the tag, runs the
+tests, and uploads via trusted publishing. To publish manually instead,
+build from a clean tag checkout and run `uv publish --token <token>`.
 
 ## Contributing and license
 

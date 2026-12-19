@@ -1,0 +1,30 @@
+name: Publish
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  publish:
+    name: Build and publish to PyPI
+    runs-on: ubuntu-26.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.13.7"
+      # The version is derived from the tag, so the tests and the build
+      # must see the full history including tags.
+      - run: make test
+      - run: uv build
+      # No token: uv publish uses PyPI trusted publishing (OIDC) in CI.
+      # Register the pending publisher first: project "physical-ai-contracts",
+      # owner "open-physical-ai", repository "contracts", workflow "publish.yml".
+      - run: uv publish
