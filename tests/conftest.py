@@ -11,6 +11,37 @@ from hashlib import sha256
 
 import pytest
 
+
+def _importable(module):
+    try:
+        __import__(module)
+    except ImportError:
+        return False
+    return True
+
+
+def pytest_configure(config):
+    # The canonical test command installs the optional readers
+    # (`uv run --locked --extra hf pytest`). Without them, stats,
+    # model-card, and Hub checks silently degrade to unknown and the
+    # suite fails with misleading outcomes — fail fast instead.
+    missing = [
+        module
+        for module in ("safetensors", "yaml", "huggingface_hub", "msgpack")
+        if not _importable(module)
+    ]
+    if missing:
+        pytest.exit(
+            "Optional test dependencies are missing from this environment: "
+            f"{', '.join(sorted(missing))}. Without the optional readers, "
+            "stats, model-card, and Hub checks silently degrade to unknown "
+            "and the suite reports misleading failures. Run the suite with "
+            "the canonical command: uv run --locked --extra hf pytest "
+            "(msgpack comes from the dev group).",
+            returncode=4,
+        )
+
+
 _WS_GUID = "258EAFA5-F714-425D-83AB-DC54DB16A5E5"
 
 
