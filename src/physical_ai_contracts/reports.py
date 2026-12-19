@@ -6,6 +6,16 @@ describe the JSON-ready dictionaries returned by ``describe``,
 ``validate``, and ``check_compatibility`` without changing their runtime
 representation: keys and values stay exactly what the operations produce.
 
+Every check ends in one of four statuses, and their meanings are a public
+contract: ``pass`` establishes a requirement as met, ``fail`` establishes a
+violation, ``unknown`` means the available evidence cannot decide, and
+``not_applicable`` means the requirement does not apply. Missing evidence is
+``unknown``, never ``fail``; a complete file listing can establish absence
+while a partial listing cannot; and an evidenced failure stays ``fail`` even
+when other checks are ``unknown``. The caller decides what action to take.
+The statuses follow the rules in ``docs/status-semantics.md``; check codes
+and report fields evolve under version pins.
+
 Names follow one rule: a ``...Dict`` name is the serialized form of the
 class holding the plain name (``Finding``/``FindingDict``), while an
 operation report takes the operation's name (``DescriptionReport``).
@@ -17,12 +27,14 @@ precisely.
 
 from collections.abc import Iterable
 from dataclasses import dataclass
+from importlib.metadata import version
 from os import PathLike
 from typing import Any, Literal, NotRequired, TypedDict, cast
 
 from ._evidence import ArtifactEvidence
 
 __all__ = [
+    "REPORT_FORMAT_VERSION",
     "ActionMode",
     "ActionModeDict",
     "ActionSemanticsDict",
@@ -30,6 +42,7 @@ __all__ = [
     "ArtifactKind",
     "AssumptionDict",
     "BaseModelRelation",
+    "BenchmarkRequirementsDict",
     "CheckResult",
     "CheckResultDict",
     "CompatibilityReport",
@@ -40,6 +53,8 @@ __all__ = [
     "LineageClaimDict",
     "LoadTimeDependencyDict",
     "NormalizationEvidenceDict",
+    "ProbeReport",
+    "ServedLoadDict",
     "SettingDeclaration",
     "SettingDict",
     "SourceDict",
@@ -49,6 +64,8 @@ __all__ = [
     "TrainingHistoryDict",
     "ValidationReport",
     "VersionedReferenceDict",
+    "producer_versions",
+    "with_producer",
 ]
 
 
@@ -58,8 +75,42 @@ ActionMode = Literal["delta", "absolute"]
 BaseModelRelation = Literal["finetune", "quantized", "adapter", "merge"]
 Status = Literal["pass", "fail", "unknown", "not_applicable"]
 
+# The serialized report format version, independent of the library
+# version: it identifies the shape of persisted reports. Check codes and
+# detailed fields may evolve under this version; the four status meanings
+# are the stable surface. Bump this on incompatible report-shape changes.
+REPORT_FORMAT_VERSION = 1
+
+
+# The producing library version, read once at import.
+_LIBRARY_VERSION = version("physical-ai-contracts")
+
+
+def producer_versions() -> dict[str, str | int]:
+    """The producing library version and the report-format version.
+
+    Machine-readable reports intended for persistence carry both, so a
+    reviewer can interpret archived results after an upgrade: the library
+    version names the producer, the format version the report shape.
+    """
+    return {
+        "library_version": _LIBRARY_VERSION,
+        "report_format_version": REPORT_FORMAT_VERSION,
+    }
+
+
+def with_producer(report: dict) -> dict:
+    """Attach the producer identifiers to a report."""
+    return {**report, **producer_versions()}
+
 
 def combine_statuses(statuses: Iterable[Status]) -> Status:
+    """Combine statuses in the fixed order: fail, then unknown, then pass.
+
+    An empty or fully skipped set is ``not_applicable``, which never
+    overrides another status. A combined result therefore keeps an evidenced
+    failure even when other checks are ``unknown``.
+    """
     observed = set(statuses)
     for status in ("fail", "unknown", "pass"):
         if status in observed:
@@ -119,7 +170,12 @@ class CheckResult:
 
     @property
     def status(self) -> Status:
-        """Combine the outcome and findings: fail, then unknown, then pass."""
+        """Combine the outcome and findings: fail, then unknown, then pass.
+
+        This is the value consumers gate on. It stays ``fail`` when a
+        finding establishes a violation, even if another finding or the
+        outcome is ``unknown``.
+        """
         return combine_statuses((self.outcome, *(f.status for f in self.findings)))
 
     def as_dict(self) -> "CheckResultDict":
@@ -258,6 +314,62 @@ class ActionSemanticsDict(TypedDict):
     summary: str
 
 
+class BenchmarkRequirementsDict(TypedDict):
+    """Runner-supplied benchmark requirements grouped by origin.
+
+    ``benchmark_requirements`` holds what the suite demands of the
+    candidate, ``policy_constraints`` what the candidate declares, and
+    ``runner_choices`` what the runner supplies. Only declared evidence
+    is compared; undisclosed semantics stay ``unknown``.
+    """
+
+    suite: str
+    status: Status
+    benchmark_requirements: list[CheckResultDict]
+    policy_constraints: list[CheckResultDict]
+    runner_choices: list[CheckResultDict]
+
+
+class ServedLoadDict(TypedDict):
+    """Structured load evidence from a serving producer.
+
+    ``report`` is the producer's versioned load report (or ``None`` when
+    not supplied); ``binding`` is the operator's attestation that the
+    report describes the replica being scored, recorded as supplied and
+    never inferred or verified.
+    """
+
+    report: dict[str, object] | None
+    binding: str | None
+
+
+class ProbeReport(TypedDict):
+    """The ``probe_endpoint`` output: one observed policy exchange.
+
+    ``reachability``, ``request``, ``exchange``, and ``advertised`` are
+    independent check results. A structural pass on the exchange
+    establishes the observed wire behavior only: it does not establish
+    correct use of inputs or action scaling, and a working connection
+    never upgrades an unknown, including the advertised compatibility.
+    ``handshake`` and ``discovery`` carry the raw disclosed documents, or
+    ``None`` when absent.
+    """
+
+    endpoint: str
+    reachability: CheckResultDict
+    request: CheckResultDict
+    exchange: CheckResultDict
+    advertised: CheckResultDict
+    handshake: dict[str, object] | None
+    discovery: dict[str, object] | None
+    status: Status
+    findings: list[FindingDict]
+    library_version: str
+    report_format_version: int
+    discovery_findings: NotRequired[list[FindingDict]]
+    handshake_findings: NotRequired[list[FindingDict]]
+
+
 class TrainingConfiguration(TypedDict):
     """A suggested native trainer configuration; not verified loadable."""
 
@@ -312,6 +424,11 @@ class DescriptionReport(TypedDict):
 class ValidationReport(TypedDict):
     """The ``validate`` output: check results for staged declarations.
 
+    ``inspected`` maps checkpoint-relative paths to the SHA-256 digests of
+    the metadata bytes this validation actually read. Listing-only entries
+    carry no digest; the record is not a full checkpoint inventory and does
+    not identify what any deployment loaded.
+
     A Hub input supplies ``sources``.
     """
 
@@ -322,6 +439,9 @@ class ValidationReport(TypedDict):
     status: Status
     checks: list[CheckResultDict]
     findings: list[FindingDict]
+    inspected: dict[str, str]
+    library_version: str
+    report_format_version: int
     sources: NotRequired[dict[str, SourceDict]]
 
 
@@ -340,9 +460,13 @@ class CompatibilityReport(TypedDict):
     setting_sources: dict[str, str | dict[str, str]]
     assumptions: list[AssumptionDict]
     configuration: TrainingConfiguration | EvaluationConfiguration | None
+    library_version: str
+    report_format_version: int
     target: NotRequired[str]
     training_history: NotRequired[TrainingHistoryDict]
     action_semantics: NotRequired[ActionSemanticsDict]
+    benchmark: NotRequired[BenchmarkRequirementsDict]
+    served_load: NotRequired[ServedLoadDict]
     locator: NotRequired[VersionedReferenceDict | None]
     lineage: NotRequired[dict[str, VersionedReferenceDict]]
     load_time_dependencies: NotRequired[list[LoadTimeDependencyDict]]

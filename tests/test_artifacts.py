@@ -7,6 +7,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from conftest import build_stats_safetensors
 
 from physical_ai_contracts import ArtifactEvidence, describe, validate
 
@@ -266,6 +267,417 @@ def test_local_asset_reference_must_resolve_inside_checkpoint(tmp_path):
     report = validate(root)
     assert report["status"] == "fail"
     assert [f["code"] for f in report["findings"]] == ["invalid_processor_reference"]
+
+
+def _pi05_snapshot_files(state_file="stats.safetensors"):
+    return {
+        "config.json": json.dumps(
+            {
+                "type": "pi05",
+                "input_features": {
+                    "observation.state": {"type": "STATE", "shape": [8]}
+                },
+                "output_features": {"action": {"type": "ACTION", "shape": [7]}},
+            }
+        ).encode(),
+        "policy_preprocessor.json": json.dumps(
+            {
+                "steps": [
+                    {
+                        "registry_name": "normalizer_processor",
+                        "state_file": state_file,
+                    }
+                ]
+            }
+        ).encode(),
+        "policy_postprocessor.json": json.dumps(
+            {
+                "steps": [
+                    {
+                        "registry_name": "unnormalizer_processor",
+                        "config": {"norm_map": {"ACTION": "IDENTITY"}},
+                    }
+                ]
+            }
+        ).encode(),
+        state_file: build_stats_safetensors(
+            {
+                "observation.state.mean": [0.0] * 8,
+                "observation.state.std": [1.0] * 8,
+            }
+        ),
+    }
+
+
+def test_standard_hf_cache_snapshot_validates_and_describes_without_a_flag(
+    tmp_path, hf_snapshot
+):
+    snapshot = hf_snapshot(_pi05_snapshot_files())
+
+    report = validate(snapshot)
+
+    assert report["status"] == "pass"
+    assert report["findings"] == []
+    description = describe(snapshot)
+    assert description["format"] == "lerobot"
+    assert description["kind"] == "checkpoint"
+    assert description["policy_type"] == "pi05"
+    assert description["normalization"][0]["stats_source"] == "sidecar_reference"
+    command = cli("validate", snapshot, "--format", "json")
+    assert command.returncode == 0, command.stderr
+    assert json.loads(command.stdout) == report
+    described = cli("describe", snapshot, "--format", "json")
+    assert described.returncode == 0, described.stderr
+    assert json.loads(described.stdout) == description
+
+
+def test_snapshot_with_one_missing_blob_is_a_local_evidence_gap(tmp_path, hf_snapshot):
+    files = _pi05_snapshot_files()
+    files["stats.safetensors"] = "../../blobs/deadbeef"
+    snapshot = hf_snapshot(files)
+
+    report = validate(snapshot)
+
+    assert report["status"] == "unknown"
+    checks = {check["check_id"]: check for check in report["checks"]}
+    assert checks["artifact_metadata"]["status"] == "pass"
+    assert checks["processor_metadata"]["status"] == "pass"
+    assert checks["normalization_stats"]["status"] == "unknown"
+    (gap,) = report["findings"]
+    assert gap["code"] == "local_evidence_gap"
+    assert gap["status"] == "unknown"
+    assert gap["target"] == "stats.safetensors"
+    command = cli("validate", snapshot, "--format", "json")
+    assert command.returncode == 3, command.stderr
+    assert json.loads(command.stdout) == report
+
+
+def test_snapshot_gap_in_one_metadata_file_keeps_independent_checks_running(
+    tmp_path, hf_snapshot
+):
+    files = _pi05_snapshot_files()
+    files["policy_preprocessor.json"] = "../../blobs/preprocessorblob"
+    snapshot = hf_snapshot(files)
+
+    report = validate(snapshot)
+
+    checks = {check["check_id"]: check for check in report["checks"]}
+    assert report["status"] == "unknown"
+    assert checks["artifact_metadata"]["status"] == "pass"
+    assert checks["processor_metadata"]["status"] == "unknown"
+    assert checks["normalization_stats"]["status"] == "unknown"
+    assert any(
+        finding["code"] == "local_evidence_gap"
+        and finding["source"] == "policy_preprocessor.json"
+        for finding in report["findings"]
+    )
+    description = describe(snapshot)
+    assert description["format"] == "lerobot"
+    assert any(
+        finding["code"] == "local_evidence_gap" for finding in description["findings"]
+    )
+
+
+def test_snapshot_gap_in_the_model_card_is_not_a_hard_failure(tmp_path, hf_snapshot):
+    files = _pi05_snapshot_files()
+    files["README.md"] = "../../blobs/cardblob"
+    snapshot = hf_snapshot(files)
+
+    report = validate(snapshot)
+
+    assert report["status"] == "unknown"
+    assert any(
+        finding["code"] == "local_evidence_gap" and finding["source"] == "README.md"
+        for finding in report["findings"]
+    )
+    assert not any(finding["status"] == "fail" for finding in report["findings"])
+
+
+def test_snapshot_with_unreadable_blob_is_a_local_evidence_gap(
+    tmp_path, hf_snapshot, monkeypatch
+):
+    snapshot = hf_snapshot(_pi05_snapshot_files())
+    blob = (snapshot / "stats.safetensors").resolve()
+    original_stat = Path.stat
+
+    def stat(path, *args, **kwargs):
+        if path == blob:
+            raise PermissionError("cannot inspect stats")
+        return original_stat(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "stat", stat)
+
+    report = validate(snapshot)
+
+    assert report["status"] == "unknown"
+    checks = {check["check_id"]: check for check in report["checks"]}
+    assert checks["normalization_stats"]["status"] == "unknown"
+    assert any(
+        finding["code"] == "local_evidence_gap"
+        and finding["target"] == "stats.safetensors"
+        for finding in report["findings"]
+    )
+
+
+def test_snapshot_link_into_another_repos_blobs_is_a_layout_violation(
+    tmp_path, hf_snapshot
+):
+    other_blobs = tmp_path / "hub" / "models--other--repo" / "blobs"
+    other_blobs.mkdir(parents=True)
+    (other_blobs / "sha").write_bytes(b"would be opened by a broken reader")
+    files = _pi05_snapshot_files()
+    files["stats.safetensors"] = "../../../models--other--repo/blobs/sha"
+    snapshot = hf_snapshot(files)
+
+    report = validate(snapshot)
+
+    assert report["status"] == "unknown"
+    (violation,) = report["findings"]
+    assert violation["code"] == "snapshot_layout_violation"
+    assert violation["status"] == "unknown"
+    assert violation["target"] == "stats.safetensors"
+    command = cli("validate", snapshot, "--format", "json")
+    assert command.returncode == 3, command.stderr
+    assert json.loads(command.stdout) == report
+
+
+def test_snapshot_link_to_an_unrelated_absolute_path_is_never_opened(
+    tmp_path, hf_snapshot
+):
+    outside = tmp_path / "unrelated.json"
+    outside.write_text("not JSON", encoding="utf-8")
+    files = _pi05_snapshot_files()
+    files["policy_preprocessor.json"] = str(outside)
+    snapshot = hf_snapshot(files)
+
+    report = validate(snapshot)
+
+    assert report["status"] == "unknown"
+    codes = {finding["code"] for finding in report["findings"]}
+    assert "snapshot_layout_violation" in codes
+    assert not any(
+        finding["code"] in {"invalid_metadata", "invalid_processor_reference"}
+        for finding in report["findings"]
+    )
+    violation = next(
+        finding
+        for finding in report["findings"]
+        if finding["code"] == "snapshot_layout_violation"
+    )
+    assert violation["source"] == "policy_preprocessor.json"
+
+
+def test_dataset_snapshot_describes_and_validates(tmp_path, hf_snapshot):
+    snapshot = hf_snapshot(
+        {
+            "meta/info.json": json.dumps(
+                {
+                    "codebase_version": "v3.0",
+                    "data_path": (
+                        "data/chunk-{chunk_index:03d}/file-{file_index:03d}.parquet"
+                    ),
+                    "features": {
+                        "observation.state": {"dtype": "float32", "shape": [8]},
+                        "action": {"dtype": "float32", "shape": [7]},
+                    },
+                }
+            ).encode()
+        },
+        prefix="datasets",
+        repo="org--libero",
+    )
+
+    description = describe(snapshot)
+    report = validate(snapshot)
+
+    assert description["kind"] == "dataset"
+    assert description["format"] == "lerobot"
+    assert description["version"] == "v3.0"
+    assert report["status"] == "pass"
+    assert report["findings"] == []
+
+
+def test_snapshot_reference_never_staged_still_fails(tmp_path, hf_snapshot):
+    files = _pi05_snapshot_files()
+    del files["stats.safetensors"]
+    snapshot = hf_snapshot(files)
+
+    report = validate(snapshot)
+
+    assert report["status"] == "fail"
+    (missing,) = report["findings"]
+    assert missing["code"] == "processor_reference_missing"
+    assert missing["target"] == "stats.safetensors"
+
+
+def test_snapshot_complete_listing_still_fails_a_genuinely_absent_reference(
+    tmp_path, hf_snapshot
+):
+    files = _pi05_snapshot_files()
+    del files["stats.safetensors"]
+    snapshot = hf_snapshot(files)
+
+    report = validate(snapshot, file_listing=sorted(files), file_listing_complete=True)
+
+    assert report["status"] == "fail"
+    (missing,) = report["findings"]
+    assert missing["code"] == "processor_reference_missing"
+    assert missing["target"] == "stats.safetensors"
+
+
+def test_crafted_blobs_symlink_outside_the_repo_cache_is_a_layout_violation(tmp_path):
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "config.json").write_bytes(_pi05_snapshot_files()["config.json"])
+    repo_dir = tmp_path / "hub" / "models--org--pi05"
+    snapshot = repo_dir / "snapshots" / "0123456789abcdef0123456789abcdef"
+    (repo_dir / "refs").mkdir(parents=True)
+    snapshot.mkdir(parents=True)
+    (repo_dir / "blobs").symlink_to(outside, target_is_directory=True)
+    (snapshot / "config.json").symlink_to("../../blobs/config.json")
+
+    report = validate(snapshot)
+
+    assert report["status"] == "unknown"
+    checks = {check["check_id"]: check for check in report["checks"]}
+    assert checks["artifact_metadata"]["status"] == "unknown"
+    assert any(
+        finding["code"] == "snapshot_layout_violation"
+        and finding["source"] == "config.json"
+        for finding in report["findings"]
+    )
+    assert not any(
+        finding["code"] in {"invalid_metadata", "invalid_processor_reference"}
+        for finding in report["findings"]
+    )
+
+
+def test_crafted_blobs_symlink_to_the_hub_root_cannot_reach_other_repos(tmp_path):
+    hub = tmp_path / "hub"
+    other_blobs = hub / "models--other--repo" / "blobs"
+    other_blobs.mkdir(parents=True)
+    (other_blobs / "sha").write_bytes(_pi05_snapshot_files()["config.json"])
+    repo_dir = hub / "models--org--pi05"
+    snapshot = repo_dir / "snapshots" / "0123456789abcdef0123456789abcdef"
+    (repo_dir / "refs").mkdir(parents=True)
+    snapshot.mkdir(parents=True)
+    (repo_dir / "blobs").symlink_to(hub, target_is_directory=True)
+    (snapshot / "config.json").symlink_to("../../blobs/models--other--repo/blobs/sha")
+
+    report = validate(snapshot)
+
+    assert report["status"] == "unknown"
+    assert any(
+        finding["code"] == "snapshot_layout_violation"
+        and finding["source"] == "config.json"
+        for finding in report["findings"]
+    )
+    assert not any(
+        finding["code"] in {"invalid_metadata", "invalid_processor_reference"}
+        for finding in report["findings"]
+    )
+
+
+def test_snapshot_self_referential_link_is_a_layout_violation_not_a_failure(
+    tmp_path, hf_snapshot
+):
+    files = _pi05_snapshot_files()
+    files["stats.safetensors"] = "stats.safetensors"
+    snapshot = hf_snapshot(files)
+
+    report = validate(snapshot)
+
+    assert report["status"] == "unknown"
+    assert any(
+        finding["code"] == "snapshot_layout_violation"
+        and finding["target"] == "stats.safetensors"
+        for finding in report["findings"]
+    )
+    assert not any(finding["status"] == "fail" for finding in report["findings"])
+
+
+def test_snapshot_unresolvable_link_chain_is_not_a_failure(tmp_path, hf_snapshot):
+    snapshot = hf_snapshot(
+        {"config.json": "a.json", "a.json": "b.json", "b.json": "a.json"}
+    )
+
+    report = validate(snapshot)
+
+    assert report["status"] == "unknown"
+    assert any(
+        finding["code"] == "snapshot_layout_violation"
+        and finding["source"] == "config.json"
+        for finding in report["findings"]
+    )
+    assert not any(finding["status"] == "fail" for finding in report["findings"])
+
+
+def test_listed_presence_with_unreadable_local_bytes_is_unknown(tmp_path, monkeypatch):
+    root = tmp_path / "checkpoint"
+    write_json(root, "config.json", {"type": "pi05"})
+    write_json(
+        root,
+        "policy_preprocessor.json",
+        {
+            "steps": [
+                {
+                    "registry_name": "normalizer_processor",
+                    "state_file": "stats.safetensors",
+                }
+            ]
+        },
+    )
+    (root / "stats.safetensors").touch()
+    blocked = (root / "policy_preprocessor.json").resolve()
+    original_stat = Path.stat
+
+    def stat(path, *args, **kwargs):
+        if path == blocked:
+            raise PermissionError("cannot read the staged processor")
+        return original_stat(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "stat", stat)
+
+    report = validate(
+        root,
+        file_listing=[
+            "config.json",
+            "policy_preprocessor.json",
+            "stats.safetensors",
+        ],
+        file_listing_complete=True,
+    )
+
+    assert report["status"] == "unknown"
+    assert any(
+        finding["code"] == "local_evidence_gap"
+        and finding["source"] == "policy_preprocessor.json"
+        for finding in report["findings"]
+    )
+    assert not any(
+        finding["code"] in {"metadata_missing", "processor_reference_missing"}
+        for finding in report["findings"]
+    )
+
+
+def test_unlisted_unreadable_metadata_in_ordinary_root_still_fails(
+    tmp_path, monkeypatch
+):
+    write_json(tmp_path, "config.json", {"type": "pi05"})
+    blocked = (tmp_path / "config.json").resolve()
+    original_stat = Path.stat
+
+    def stat(path, *args, **kwargs):
+        if path == blocked:
+            raise PermissionError("cannot read config")
+        return original_stat(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "stat", stat)
+
+    report = validate(tmp_path)
+
+    assert report["status"] == "fail"
+    assert any(finding["code"] == "invalid_metadata" for finding in report["findings"])
 
 
 def cli(*args, env=None):
@@ -612,7 +1024,11 @@ def test_validate_checks_declarations_without_opening_payloads(tmp_path):
         },
     )
     write_json(checkpoint, "tokenizer/tokenizer.json", {"stub": True})
-    (checkpoint / "stats.safetensors").touch()
+    (checkpoint / "stats.safetensors").write_bytes(
+        build_stats_safetensors(
+            {"observation.state.mean": [0.0] * 8, "observation.state.std": [1.0] * 8}
+        )
+    )
     (checkpoint / "model.safetensors").touch()
     dataset = tmp_path / "dataset"
     write_json(dataset, "meta/info.json", {"codebase_version": "v2.1", "features": {}})
@@ -625,7 +1041,7 @@ import sys
 def guard(event, args):
     forbidden = event.startswith('socket.')
     if event == 'open' and isinstance(args[0], str):
-        forbidden = args[0].endswith(('.safetensors', '.parquet', 'tokenizer.json'))
+        forbidden = args[0].endswith(('model.safetensors', '.parquet', 'tokenizer.json'))
     if event == 'import':
         forbidden = args[0].split('.')[0] in ('lerobot', 'torch', 'huggingface_hub')
     if forbidden:
@@ -736,6 +1152,367 @@ def test_validate_reports_missing_stats_from_both_processor_documents(tmp_path):
     assert text.count("Normalization mode declared without stats") == 1
     assert "fail: normalization_stats_missing" not in text
     assert "\x1b[" not in text
+
+
+def _stats_checkpoint(tmp_path, step, sidecar, sidecar_bytes):
+    write_json(tmp_path, "config.json", {"type": "pi05"})
+    write_json(tmp_path, "policy_preprocessor.json", {"steps": [step]})
+    write_json(tmp_path, "policy_postprocessor.json", {"steps": []})
+    (tmp_path / sidecar).write_bytes(sidecar_bytes)
+    return validate(tmp_path)
+
+
+def _declared_normalizer(state_file):
+    return {
+        "registry_name": "normalizer_processor",
+        "config": {
+            "features": {"observation.state": {"type": "STATE", "shape": [8]}},
+            "norm_map": {"STATE": "MEAN_STD"},
+        },
+        "state_file": state_file,
+    }
+
+
+def test_referenced_safetensors_stats_validate_against_declarations(tmp_path):
+    report = _stats_checkpoint(
+        tmp_path,
+        _declared_normalizer("stats.safetensors"),
+        "stats.safetensors",
+        build_stats_safetensors(
+            {"observation.state.mean": [0.0] * 8, "observation.state.std": [1.0] * 8}
+        ),
+    )
+
+    assert report["status"] == "pass"
+    assert report["findings"] == []
+
+
+def test_referenced_stats_missing_a_required_key_fails(tmp_path):
+    report = _stats_checkpoint(
+        tmp_path,
+        _declared_normalizer("stats.safetensors"),
+        "stats.safetensors",
+        build_stats_safetensors({"observation.state.mean": [0.0] * 8}),
+    )
+
+    assert report["status"] == "fail"
+    (finding,) = [
+        f for f in report["findings"] if f["code"] == "normalization_stat_invalid"
+    ]
+    assert finding["target"] == "stats.safetensors"
+    assert "std" in finding["summary"] or "std" in finding["detail"]
+    checks = {check["check_id"]: check for check in report["checks"]}
+    assert checks["normalization_stats"]["status"] == "fail"
+
+
+def test_referenced_stats_with_the_wrong_width_fails(tmp_path):
+    report = _stats_checkpoint(
+        tmp_path,
+        _declared_normalizer("stats.safetensors"),
+        "stats.safetensors",
+        build_stats_safetensors(
+            {"observation.state.mean": [0.0] * 7, "observation.state.std": [1.0] * 7}
+        ),
+    )
+
+    assert report["status"] == "fail"
+    assert any(
+        finding["code"] == "normalization_stat_invalid"
+        and finding["target"] == "stats.safetensors"
+        for finding in report["findings"]
+    )
+
+
+def test_referenced_stats_with_nonfinite_values_fail(tmp_path):
+    report = _stats_checkpoint(
+        tmp_path,
+        _declared_normalizer("stats.safetensors"),
+        "stats.safetensors",
+        build_stats_safetensors(
+            {
+                "observation.state.mean": [float("nan")] * 8,
+                "observation.state.std": [1.0] * 8,
+            }
+        ),
+    )
+
+    assert report["status"] == "fail"
+    assert any(
+        finding["code"] == "normalization_stats_invalid"
+        and finding["target"] == "stats.safetensors"
+        for finding in report["findings"]
+    )
+
+
+def test_referenced_visual_stats_use_the_inline_broadcast_rule(tmp_path):
+    step = {
+        "registry_name": "normalizer_processor",
+        "config": {
+            "features": {
+                "observation.images.image": {"type": "VISUAL", "shape": [3, 224, 224]}
+            },
+            "norm_map": {"VISUAL": "MEAN_STD"},
+        },
+        "state_file": "stats.safetensors",
+    }
+    report = _stats_checkpoint(
+        tmp_path,
+        step,
+        "stats.safetensors",
+        build_stats_safetensors(
+            {
+                "observation.images.image.mean": {
+                    "shape": [3, 1, 1],
+                    "values": [0.0, 0.0, 0.0],
+                },
+                "observation.images.image.std": {
+                    "shape": [3, 1, 1],
+                    "values": [1.0, 1.0, 1.0],
+                },
+            }
+        ),
+    )
+
+    assert report["status"] == "pass"
+    assert report["findings"] == []
+
+
+def test_referenced_stats_with_an_undecodable_dtype_stay_unknown(tmp_path):
+    report = _stats_checkpoint(
+        tmp_path,
+        _declared_normalizer("stats.safetensors"),
+        "stats.safetensors",
+        build_stats_safetensors(
+            {
+                "observation.state.mean": {
+                    "shape": [8],
+                    "dtype": "BF16",
+                    "data": b"\x00\x00" * 8,
+                }
+            }
+        ),
+    )
+
+    checks = {check["check_id"]: check for check in report["checks"]}
+    assert checks["normalization_stats"]["status"] == "unknown"
+    assert any(
+        finding["code"] == "normalization_stats_dtype_unsupported"
+        and finding["target"] == "stats.safetensors"
+        for finding in report["findings"]
+    )
+    assert not any(finding["status"] == "fail" for finding in report["findings"])
+
+
+def test_declared_mode_without_checkable_features_is_unknown(tmp_path):
+    step = {
+        "registry_name": "normalizer_processor",
+        "config": {"features": {}, "norm_map": {"STATE": "MEAN_STD"}},
+        "state_file": "stats.safetensors",
+    }
+    report = _stats_checkpoint(
+        tmp_path,
+        step,
+        "stats.safetensors",
+        build_stats_safetensors(
+            {"observation.state.mean": [0.0] * 8, "observation.state.std": [1.0] * 8}
+        ),
+    )
+
+    checks = {check["check_id"]: check for check in report["checks"]}
+    assert checks["normalization_stats"]["status"] == "unknown"
+    assert any(
+        finding["code"] == "normalization_coverage_unknown"
+        for finding in report["findings"]
+    )
+
+
+def test_present_but_unreadable_sidecar_reports_an_explicit_gap(tmp_path, monkeypatch):
+    write_json(tmp_path, "config.json", {"type": "pi05"})
+    write_json(
+        tmp_path,
+        "policy_preprocessor.json",
+        {"steps": [_declared_normalizer("stats.safetensors")]},
+    )
+    write_json(tmp_path, "policy_postprocessor.json", {"steps": []})
+    sidecar = tmp_path / "stats.safetensors"
+    sidecar.write_bytes(build_stats_safetensors({"observation.state.mean": [0.0] * 8}))
+    blocked = sidecar.resolve()
+    original_open = Path.open
+
+    def open_(path, *args, **kwargs):
+        if path == blocked:
+            raise PermissionError("cannot read the stats sidecar")
+        return original_open(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", open_)
+
+    report = validate(
+        tmp_path,
+        file_listing=[
+            "config.json",
+            "policy_preprocessor.json",
+            "policy_postprocessor.json",
+            "stats.safetensors",
+        ],
+        file_listing_complete=True,
+    )
+
+    assert report["status"] == "unknown"
+    assert any(
+        finding["code"] == "normalization_stats_unread"
+        and finding["target"] == "stats.safetensors"
+        for finding in report["findings"]
+    )
+    assert not any(finding["status"] == "fail" for finding in report["findings"])
+
+
+def test_referenced_stats_that_are_not_safetensors_fail(tmp_path):
+    report = _stats_checkpoint(
+        tmp_path,
+        _declared_normalizer("stats.safetensors"),
+        "stats.safetensors",
+        b"not safetensors at all",
+    )
+
+    assert report["status"] == "fail"
+    assert any(
+        finding["code"] == "normalization_stats_invalid"
+        and finding["target"] == "stats.safetensors"
+        for finding in report["findings"]
+    )
+
+
+def test_referenced_json_stats_validate_against_declarations(tmp_path):
+    report = _stats_checkpoint(
+        tmp_path,
+        _declared_normalizer("norm.json"),
+        "norm.json",
+        json.dumps(
+            {"observation.state": {"mean": [0.0] * 8, "std": [1.0] * 8}}
+        ).encode(),
+    )
+
+    assert report["status"] == "pass"
+    assert report["findings"] == []
+
+
+def test_referenced_json_stats_with_a_wrong_width_fail(tmp_path):
+    report = _stats_checkpoint(
+        tmp_path,
+        _declared_normalizer("norm.json"),
+        "norm.json",
+        json.dumps(
+            {"observation.state": {"mean": [0.0] * 7, "std": [1.0] * 7}}
+        ).encode(),
+    )
+
+    assert report["status"] == "fail"
+    assert any(
+        finding["code"] == "normalization_stat_invalid"
+        and finding["target"] == "norm.json"
+        for finding in report["findings"]
+    )
+
+
+def test_referenced_json_stats_that_are_not_json_fail(tmp_path):
+    report = _stats_checkpoint(
+        tmp_path,
+        _declared_normalizer("norm.json"),
+        "norm.json",
+        b"{not json",
+    )
+
+    assert report["status"] == "fail"
+    assert any(
+        finding["code"] == "normalization_stats_invalid"
+        and finding["target"] == "norm.json"
+        for finding in report["findings"]
+    )
+
+
+def test_referenced_stats_without_supplied_bytes_report_unknown(tmp_path):
+    report = validate(
+        ArtifactEvidence(
+            documents={
+                "config.json": json.dumps({"type": "pi05"}),
+                "policy_preprocessor.json": json.dumps(
+                    {"steps": [_declared_normalizer("stats.safetensors")]}
+                ),
+            },
+            file_listing=[
+                "config.json",
+                "policy_preprocessor.json",
+                "stats.safetensors",
+            ],
+            file_listing_complete=True,
+        )
+    )
+
+    checks = {check["check_id"]: check for check in report["checks"]}
+    assert checks["normalization_stats"]["status"] == "unknown"
+    assert any(
+        finding["code"] == "normalization_stats_unread"
+        and finding["target"] == "stats.safetensors"
+        for finding in report["findings"]
+    )
+    assert not any(finding["status"] == "fail" for finding in report["findings"])
+
+
+def test_referenced_safetensors_without_the_stats_reader_stay_unknown(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setitem(sys.modules, "safetensors", None)
+
+    report = _stats_checkpoint(
+        tmp_path,
+        _declared_normalizer("stats.safetensors"),
+        "stats.safetensors",
+        build_stats_safetensors(
+            {"observation.state.mean": [0.0] * 8, "observation.state.std": [1.0] * 8}
+        ),
+    )
+
+    checks = {check["check_id"]: check for check in report["checks"]}
+    assert checks["normalization_stats"]["status"] == "unknown"
+    assert any(
+        finding["code"] == "normalization_stats_reader_missing"
+        for finding in report["findings"]
+    )
+    assert not any(finding["status"] == "fail" for finding in report["findings"])
+
+
+def test_unsupported_sidecar_format_stays_unknown(tmp_path):
+    report = _stats_checkpoint(
+        tmp_path,
+        _declared_normalizer("stats.bin"),
+        "stats.bin",
+        b"some stats",
+    )
+
+    checks = {check["check_id"]: check for check in report["checks"]}
+    assert checks["normalization_stats"]["status"] == "unknown"
+    assert any(
+        finding["code"] == "normalization_stats_format_unsupported"
+        and finding["target"] == "stats.bin"
+        for finding in report["findings"]
+    )
+
+
+def test_oversized_sidecar_stays_unknown(tmp_path):
+    report = _stats_checkpoint(
+        tmp_path,
+        _declared_normalizer("stats.safetensors"),
+        "stats.safetensors",
+        b"x" * (256 * 1024 + 1),
+    )
+
+    checks = {check["check_id"]: check for check in report["checks"]}
+    assert checks["normalization_stats"]["status"] == "unknown"
+    assert any(
+        finding["code"] == "normalization_stats_unread"
+        and finding["target"] == "stats.safetensors"
+        for finding in report["findings"]
+    )
 
 
 @pytest.mark.parametrize(
@@ -999,3 +1776,24 @@ def test_cli_shows_likely_semantics_and_accepts_an_explicit_peft_pin(tmp_path):
     pinned = cli("validate", tmp_path, "--adapter-base-revision", "a" * 40)
     assert pinned.returncode == 0
     assert "checkpoint loading was not tested" in pinned.stdout
+
+
+def test_crafted_blobs_link_to_the_repository_directory_stays_confined(tmp_path):
+    # A blobs entry that resolves to the repository directory itself (or
+    # any non-blobs directory) must not widen the allowed read scope:
+    # sibling snapshots and refs stay out of reach.
+    hub = tmp_path / "hub"
+    repo_dir = hub / "models--org--pi05"
+    snapshot = repo_dir / "snapshots" / "0123456789abcdef0123456789abcdef"
+    (repo_dir / "refs").mkdir(parents=True)
+    snapshot.mkdir(parents=True)
+    (repo_dir / "blobs").symlink_to(repo_dir, target_is_directory=True)
+    (snapshot / "config.json").symlink_to("../refs")  # inside repo, not blobs
+    (snapshot / "stats.safetensors").symlink_to("../../models--other--repo/blobs/sha")
+
+    report = validate(snapshot)
+
+    assert report["status"] == "unknown"
+    codes = {finding["code"] for finding in report["findings"]}
+    assert "snapshot_layout_violation" in codes
+    assert not any(finding["status"] == "fail" for finding in report["findings"])

@@ -29,9 +29,6 @@ from .reports import ArtifactKind
 _COMMIT = re.compile(r"[0-9a-f]{40}")
 _MODEL_ID = re.compile(r"[a-zA-Z0-9_.-]+/[a-zA-Z0-9_.-]+")
 _MAX_LINEAGE_LINKS = 32
-_STATS_SIDECAR = re.compile(
-    r"policy_(?:pre|post)processor_step_\d+_(?:un)?normalizer_processor\.safetensors"
-)
 _METADATA = {
     "model": {
         _PRIMARY["checkpoint"],
@@ -104,7 +101,9 @@ def _listing(entries, selected):
                 f"Hub metadata {name!r} exceeds the 8 MiB limit or has an invalid size."
             )
         files.add(name)
-        if _STATS_SIDECAR.fullmatch(name) and 0 <= entry.size <= _MAX_STATS_BYTES:
+        if name.endswith((".safetensors", ".json")) and (
+            0 <= entry.size <= _MAX_STATS_BYTES
+        ):
             small_sidecars.add(name)
         size += len(json.dumps(name)) + 2  # quotes/escaping and list delimiters
         if size > _MAX_METADATA_BYTES:
@@ -124,7 +123,11 @@ def _referenced_stats(documents):
         for step in data["steps"]:
             if isinstance(step, dict) and _is_normalization_step(step):
                 name = step.get("state_file")
-                if isinstance(name, str) and _STATS_SIDECAR.fullmatch(name):
+                if (
+                    isinstance(name, str)
+                    and name.endswith((".safetensors", ".json"))
+                    and relative_path(name) == name
+                ):
                     names.add(name)
     return names
 
@@ -328,7 +331,7 @@ def fetch_hub(
         offline: Use cached Hub metadata only; raise ``OfflineCacheMissError``
             if the requested revision is not cached.
         inspect_stats: Include small (<=256 KiB) referenced normalization
-            SafeTensors sidecars. Model weights are never downloaded.
+            SafeTensors or JSON sidecars. Model weights are never downloaded.
 
     Returns:
         An ``ArtifactEvidence`` bundle with staged metadata documents, a

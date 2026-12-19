@@ -572,7 +572,9 @@ def test_generic_compatibility_passes_for_matching_non_pi05_policy_and_flags_sha
     assert failed["status"] == "fail"
     assert any(f["code"] == "feature_shape_mismatch" for f in failed["findings"])
 
-    with pytest.raises(ValueError, match="Supply a dataset, a target, or both"):
+    with pytest.raises(
+        ValueError, match="Supply a dataset, a target, requirements, or a combination."
+    ):
         check_compatibility(
             ArtifactEvidence(documents={"config.json": json.dumps(act)})
         )
@@ -964,3 +966,62 @@ def test_mixed_local_and_hub_inputs_keep_their_native_settings(hub_repos, tmp_pa
         "camera_map",
     }
     assert camera in staged["setting_sources"]["rename_map"]
+
+
+def _snapshot_trainer_pair(hf_snapshot, weights):
+    checkpoint = hf_snapshot(
+        {
+            "config.json": json.dumps(_policy()).encode(),
+            "policy_preprocessor.json": b'{"steps":[]}',
+            "policy_postprocessor.json": b'{"steps":[]}',
+            "model.safetensors": weights,
+        },
+    )
+    dataset = hf_snapshot(
+        {"meta/info.json": json.dumps(_dataset()).encode()},
+        prefix="datasets",
+        repo="org--libero",
+    )
+    return checkpoint, dataset
+
+
+def test_trainer_target_runs_over_standard_hf_snapshots(tmp_path, hf_snapshot):
+    checkpoint, dataset = _snapshot_trainer_pair(hf_snapshot, b"weights bytes")
+
+    report = check_compatibility(
+        checkpoint,
+        dataset,
+        target="lerobot-train@v0.7.0",
+        target_options={"load_mode": "weights", "checkpoint_path": "/staged/base"},
+        dataset_repo_id="HuggingFaceVLA/libero",
+    )
+
+    assert report["status"] == "pass"
+    assert report["configuration"] is not None
+    assert report["configuration"]["config"]["dataset"]["repo_id"] == (
+        "HuggingFaceVLA/libero"
+    )
+
+
+def test_trainer_target_reports_a_snapshot_gap_instead_of_a_silent_pass(
+    tmp_path, hf_snapshot
+):
+    checkpoint, dataset = _snapshot_trainer_pair(
+        hf_snapshot, "../../blobs/evictedweights"
+    )
+
+    report = check_compatibility(
+        checkpoint,
+        dataset,
+        target="lerobot-train@v0.7.0",
+        target_options={"load_mode": "weights", "checkpoint_path": "/staged/base"},
+        dataset_repo_id="HuggingFaceVLA/libero",
+    )
+
+    assert report["status"] == "unknown"
+    assert report["configuration"] is None
+    assert any(
+        finding["code"] == "local_evidence_gap"
+        and finding["target"] == "model.safetensors"
+        for finding in report["findings"]
+    )

@@ -1,9 +1,13 @@
 import json
+import tarfile
 from importlib.metadata import version
 from importlib.resources import files
 from pathlib import Path
 from types import NoneType, UnionType
 from typing import Literal, Union, get_args, get_origin, get_type_hints, is_typeddict
+
+import pytest
+from conftest import build_stats_safetensors
 
 import physical_ai_contracts
 from physical_ai_contracts import (
@@ -111,8 +115,10 @@ def test_public_surface_exposes_only_top_level_and_reports():
         "describe",
         "export_oci_annotations",
         "fetch_hub",
+        "probe_endpoint",
         "render_repo_card",
         "validate",
+        "verify_evidence",
     }
     assert issubclass(OfflineCacheMissError, ArtifactResolutionError)
     assert issubclass(ArtifactResolutionError, ValueError)
@@ -280,10 +286,11 @@ def test_compatibility_report_matches_generic_trainer_and_unsupported_branches()
     json.dumps(supported)
 
     unsupported: CompatibilityReport = _compatibility_report(
-        target="vllm-omni@v0.34.0", target_options=None
+        target="made-up@0.0.0", target_options=None
     )
     assert unsupported["status"] == "unknown"
     assert unsupported["configuration"] is None
+    assert unsupported["findings"][0]["code"] == "unsupported_target"
     assert "training_history" not in unsupported
     assert "action_semantics" not in unsupported
     assert not _shape_problems(unsupported, CompatibilityReport)
@@ -348,6 +355,14 @@ def _evaluation_report(tmp_path):
                 ]
             }
         ),
+        "norm.safetensors": build_stats_safetensors(
+            {
+                "observation.state.mean": [0.0] * 8,
+                "observation.state.std": [1.0] * 8,
+                "action.mean": [0.0] * 7,
+                "action.std": [1.0] * 7,
+            }
+        ),
     }
     return check_compatibility(
         ArtifactEvidence(
@@ -376,3 +391,132 @@ def test_evaluation_target_report_matches_compatibility_report_shape(tmp_path):
 
 def test_installed_package_declares_inline_type_information():
     assert files("physical_ai_contracts").joinpath("py.typed").is_file()
+
+
+def test_persisted_reports_carry_independent_producer_identifiers(tmp_path):
+    from physical_ai_contracts import validate
+    from physical_ai_contracts.reports import REPORT_FORMAT_VERSION, producer_versions
+
+    root = tmp_path / "checkpoint"
+    root.mkdir()
+    (root / "config.json").write_text(json.dumps({"type": "pi05"}), encoding="utf-8")
+
+    report = validate(root)
+    assert report["library_version"] == physical_ai_contracts.__version__
+    assert report["report_format_version"] == REPORT_FORMAT_VERSION
+    assert isinstance(REPORT_FORMAT_VERSION, int)
+    # The two identifiers are independent: one names the producer, the
+    # other the report shape.
+    assert (
+        producer_versions()["library_version"]
+        != producer_versions()["report_format_version"]
+    )
+    # Persisted reports round-trip with both identifiers intact.
+    round_tripped = json.loads(json.dumps(report))
+    assert round_tripped["library_version"] == report["library_version"]
+    assert round_tripped["report_format_version"] == REPORT_FORMAT_VERSION
+
+
+def test_built_distributions_carry_exact_version_metadata(tmp_path):
+    """Built distributions carry the exact VCS-derived version.
+
+    uv-dynamic-versioning derives the version from git (pep440 style with
+    a commit prefix), so a rebuilt eval image can pin the exact version.
+    """
+    import subprocess
+    import zipfile
+
+    described = subprocess.run(
+        ["git", "describe", "--tags", "--long"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if described.returncode != 0:
+        pytest.skip("no tags reachable in this clone")
+    tag, count, sha = described.stdout.strip().rsplit("-", 2)
+    if count == "0":
+        # At a tag, uv-dynamic-versioning emits the plain tag version.
+        expected_version = tag[1:]
+    else:
+        expected_version = f"{tag[1:]}.post{count}.dev0+{sha}"
+
+    result = subprocess.run(
+        ["uv", "build", "--out-dir", str(tmp_path / "dist")],
+        capture_output=True,
+        text=True,
+        timeout=300,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    dist = tmp_path / "dist"
+    (wheel,) = dist.glob("*.whl")
+    (sdist,) = dist.glob("*.tar.gz")
+    assert wheel.name == f"physical_ai_contracts-{expected_version}-py3-none-any.whl"
+    assert sdist.name == f"physical_ai_contracts-{expected_version}.tar.gz"
+
+    with zipfile.ZipFile(wheel) as archive:
+        metadata = next(
+            name for name in archive.namelist() if name.endswith(".dist-info/METADATA")
+        )
+        assert f"Version: {expected_version}" in archive.read(metadata).decode()
+
+    with tarfile.open(sdist) as archive:
+        pkg_info = next(
+            name for name in archive.getnames() if name.endswith("/PKG-INFO")
+        )
+        assert (
+            f"Version: {expected_version}"
+            in archive.extractfile(pkg_info).read().decode()
+        )
+
+
+def test_compatibility_and_probe_reports_carry_the_identifiers(tmp_path, capsys):
+    from physical_ai_contracts import check_compatibility
+    from physical_ai_contracts.reports import REPORT_FORMAT_VERSION
+
+    root = tmp_path / "checkpoint"
+    root.mkdir()
+    (root / "config.json").write_text(json.dumps({"type": "pi05"}), encoding="utf-8")
+    report = check_compatibility(root, requirements="libero_object")
+    assert report["library_version"] == physical_ai_contracts.__version__
+    assert report["report_format_version"] == REPORT_FORMAT_VERSION
+
+    from physical_ai_contracts._cli import main
+
+    assert (
+        main(
+            [
+                "check-compatibility",
+                str(root),
+                "--requirements",
+                "libero_object",
+                "--format",
+                "json",
+            ]
+        )
+        == 3
+    )
+    cli_report = json.loads(capsys.readouterr().out)
+    assert cli_report["library_version"] == physical_ai_contracts.__version__
+    assert cli_report["report_format_version"] == REPORT_FORMAT_VERSION
+
+    probe = json.loads(
+        json.dumps(
+            # A refused endpoint still yields a full machine-readable
+            # report carrying the identifiers.
+            _probe_report()
+        )
+    )
+    assert probe["library_version"] == physical_ai_contracts.__version__
+    assert probe["report_format_version"] == REPORT_FORMAT_VERSION
+
+
+def _probe_report():
+    from physical_ai_contracts import probe_endpoint
+
+    return probe_endpoint(
+        "ws://127.0.0.1:1/policy",
+        {"observation.state": [0.0] * 8},
+        timeout=1.0,
+    )

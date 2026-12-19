@@ -47,7 +47,12 @@ def test_equal_published_weights_and_features_do_not_imply_equal_normalization()
         "action": [7],
     }
 
-    assert check_status(validate(evidence(older)), "normalization_stats") == "pass"
+    older_validation = validate(evidence(older))
+    assert check_status(older_validation, "normalization_stats") == "unknown"
+    assert any(
+        finding["code"] == "normalization_stats_unread"
+        for finding in older_validation["findings"]
+    )
     newer_validation = validate(evidence(newer))
     assert check_status(newer_validation, "normalization_stats") == "fail"
     assert {f["code"] for f in newer_validation["findings"]} == {
@@ -64,7 +69,12 @@ def test_unlisted_sidecar_in_a_partial_view_is_unknown():
     report = validate(evidence(older, paths=subset, complete=False))
     assert check_status(report, "normalization_stats") == "unknown"
     assert [(f["status"], f["code"], f["target"]) for f in report["findings"]] == [
-        ("unknown", "processor_reference_unseen", sidecar)
+        ("unknown", "processor_reference_unseen", sidecar),
+        (
+            "unknown",
+            "normalization_stats_unread",
+            "policy_postprocessor_step_0_unnormalizer_processor.safetensors",
+        ),
     ]
 
 
@@ -83,7 +93,7 @@ def test_initial_conversion_does_not_declare_a_lerobot_policy():
 def test_finetunes_reference_stats_and_keep_distinct_unpinned_base_claims(name: str):
     staged = evidence(snapshot(name))
     description = describe(staged)
-    assert check_status(validate(staged), "normalization_stats") == "pass"
+    assert check_status(validate(staged), "normalization_stats") == "unknown"
     assert {
         (c["source"], c["locator"], c["revision"])
         for c in description["lineage"]
@@ -109,7 +119,7 @@ def test_lerobot_description_does_not_assume_libero_features():
         for c in description["lineage"]
         if c["relationship"] == "training_dataset"
     } == {("lerobot/aloha_sim_transfer_cube_human", None)}
-    assert validate(staged)["status"] == "pass"
+    assert validate(staged)["status"] == "unknown"
     assert all("semantics" not in f for f in description["features"])
 
 

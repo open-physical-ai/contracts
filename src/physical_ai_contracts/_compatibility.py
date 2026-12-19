@@ -8,14 +8,21 @@ from struct import error as StructError
 from struct import pack
 from typing import cast
 
-from ._evaluation import VLA_EVAL_TARGETS, check_vla_eval
+from ._benchmarks import check_benchmark_requirements, resolve_requirements
+from ._evaluation import (
+    VLA_EVAL_TARGETS,
+    _tokenizer_dependencies,
+    check_vla_eval,
+)
 from ._evidence import ArtifactEvidence, EvidenceView, classify_presence
 from ._lerobot import (
     _ACTION_MODES,
+    _adapter_base,
     _describe_consumer_contract,
     _describe_native_metadata,
     _read_native_metadata,
     _read_processor_metadata,
+    _read_processors,
 )
 from ._pi05 import (
     _LIBERO_CAMERAS,
@@ -24,9 +31,21 @@ from ._pi05 import (
     _libero_padding,
     _padding_finding,
 )
-from ._report import CheckResult, Finding, combine_statuses
+from ._report import (
+    CheckResult,
+    Finding,
+    combine_statuses,
+    local_evidence_gap_finding,
+    snapshot_violation_finding,
+)
 from ._resolve import _is_uri, resolve_artifact, with_sources
-from .reports import ActionMode, ArtifactInput, CompatibilityReport
+from ._serving import LOADER_TARGETS, check_vllm_omni_loader
+from .reports import (
+    ActionMode,
+    ArtifactInput,
+    CompatibilityReport,
+    with_producer,
+)
 
 _TRAINER_PIN = "410c095eacc0011d998a73383eb94abed2715af0"
 _TRAINER_CANONICAL = "lerobot-train@v0.7.0"
@@ -585,7 +604,11 @@ def _check_trainer_files(base: EvidenceView) -> list[Finding]:
     findings: list[Finding] = []
     for path in _CHECKPOINT_FILES:
         state, detail = classify_presence(base.presence, path)
-        if state == "invalid":
+        if state == "layout_violation":
+            findings.append(snapshot_violation_finding(path, detail, target=path))
+        elif state == "unavailable":
+            findings.append(local_evidence_gap_finding(path, detail, target=path))
+        elif state == "invalid":
             findings.append(
                 Finding(
                     "fail",
@@ -634,6 +657,7 @@ def _check_compatibility(
     *,
     target: str | None = None,
     target_options: Mapping[str, object] | None = None,
+    requirements: Mapping[str, object] | str | None = None,
     camera_map: Mapping[str, str] | None = None,
     dataset_repo_id: str | None = None,
     dataset_revision: str | None = None,
@@ -643,10 +667,17 @@ def _check_compatibility(
     dataset_action_mode: ActionMode | None = None,
     offline: bool = False,
 ) -> CompatibilityReport:
-    if dataset is None and target is None:
-        raise ValueError("Supply a dataset, a target, or both.")
+    if dataset is None and target is None and requirements is None:
+        raise ValueError("Supply a dataset, a target, requirements, or a combination.")
     if target is not None and (not isinstance(target, str) or not target.strip()):
         raise ValueError("Expected a nonempty target identifier.")
+    if requirements is not None and target is not None:
+        raise ValueError(
+            "requirements is the harness-agnostic path; omit target to use it."
+        )
+    resolved_requirements = (
+        resolve_requirements(requirements) if requirements is not None else None
+    )
     if target_options is not None and not isinstance(target_options, Mapping):
         raise TypeError("target_options must be a mapping.")
     if target is None and target_options:
@@ -656,6 +687,17 @@ def _check_compatibility(
         for mode in (checkpoint_action_mode, dataset_action_mode)
     ):
         raise ValueError("Action mode must be 'delta' or 'absolute'.")
+    if (
+        resolved_requirements is not None
+        and camera_map is not None
+        and dataset is not None
+    ):
+        raise ValueError(
+            "camera_map is ambiguous with both a dataset and requirements: "
+            "the dataset path reads it as feature renames and the "
+            "requirements path as benchmark roles. Omit the map or use the "
+            "requirements path without a dataset."
+        )
     if dataset_repo_id is not None and not dataset_repo_id.strip():
         raise ValueError("Expected a nonempty dataset_repo_id.")
     if dataset_revision is not None and not dataset_revision.strip():
@@ -663,12 +705,11 @@ def _check_compatibility(
 
     is_trainer = target in _TRAINER_TARGETS
     is_eval = target in VLA_EVAL_TARGETS
+    is_loader = target in LOADER_TARGETS
     if is_trainer and dataset is None:
         raise ValueError(f"Target {_TRAINER_CANONICAL!r} requires a dataset.")
-    if is_eval and dataset is not None:
-        raise ValueError(
-            f"Target {target!r} checks a checkpoint against an evaluation benchmark and does not accept a dataset."
-        )
+    if (is_eval or is_loader) and dataset is not None:
+        raise ValueError(f"Target {target!r} checks a checkpoint without a dataset.")
 
     load_mode = "weights"
     checkpoint_path: str | None = None
@@ -702,14 +743,27 @@ def _check_compatibility(
     )
 
     if is_eval:
-        return check_vla_eval(
-            checkpoint_input,
-            model_hub,
-            checkpoint_file_listing=checkpoint_file_listing,
-            checkpoint_file_listing_complete=checkpoint_file_listing_complete,
-            camera_map=camera_map,
-            checkpoint_action_mode=checkpoint_action_mode,
-            target_options=target_options,
+        return with_producer(
+            check_vla_eval(
+                checkpoint_input,
+                model_hub,
+                checkpoint_file_listing=checkpoint_file_listing,
+                checkpoint_file_listing_complete=checkpoint_file_listing_complete,
+                camera_map=camera_map,
+                checkpoint_action_mode=checkpoint_action_mode,
+                target_options=target_options,
+            )
+        )
+
+    if is_loader:
+        return with_producer(
+            check_vllm_omni_loader(
+                checkpoint_input,
+                model_hub,
+                checkpoint_file_listing=checkpoint_file_listing,
+                checkpoint_file_listing_complete=checkpoint_file_listing_complete,
+                target_options=target_options,
+            )
         )
 
     def with_hub_sources(report: dict[str, object]) -> CompatibilityReport:
@@ -724,21 +778,81 @@ def _check_compatibility(
             "unsupported_target",
             "target",
             f"Target {target!r} not checked",
-            remediation=f"Use {_TRAINER_CANONICAL!r}, 'vla-eval@9b9e6ec', or omit target for generic checks.",
+            remediation=(
+                f"Use {_TRAINER_CANONICAL!r}, 'vla-eval@9b9e6ec', "
+                f"'vllm-omni@v0.34.0', or omit target for generic checks."
+            ),
         )
         check = CheckResult(
             "target_preflight", "Target preflight", "unknown", (finding,)
         )
         return with_hub_sources(
-            {
-                "status": "unknown",
-                "target": target,
-                "checks": [check.as_dict()],
-                "findings": [finding.as_dict()],
-                "setting_sources": {},
-                "assumptions": [],
-                "configuration": None,
-            }
+            with_producer(
+                {
+                    "status": "unknown",
+                    "target": target,
+                    "checks": [check.as_dict()],
+                    "findings": [finding.as_dict()],
+                    "setting_sources": {},
+                    "assumptions": [],
+                    "configuration": None,
+                }
+            )
+        )
+
+    if dataset_input is None:
+        # Requirements-only run: the candidate against the runner's
+        # benchmark requirements, without pair or harness checks.
+        base = EvidenceView(
+            checkpoint_input,
+            checkpoint_file_listing,
+            checkpoint_file_listing_complete,
+        )
+        native_base = _read_native_metadata(base, "checkpoint")
+        base_desc = _describe_native_metadata(base, native_base)
+        _describe_consumer_contract(
+            base,
+            native_base,
+            base_desc,
+            inspect_stats=True,
+            action_mode=checkpoint_action_mode,
+        )
+        dependencies, adapter_check = _adapter_base(base, native_base)
+        tokenizer_deps, _unsupported = _tokenizer_dependencies(_read_processors(base))
+        base_desc["load_time_dependencies"] = [*dependencies, *tokenizer_deps]
+        section, benchmark_check = check_benchmark_requirements(
+            base_desc,
+            native_base.data,
+            resolved_requirements,
+            camera_map=camera_map,
+            checkpoint_action_mode=checkpoint_action_mode,
+        )
+        checks: list[CheckResult] = [
+            CheckResult(
+                "artifact_metadata",
+                "Artifact declarations",
+                "pass" if base_desc["format"] else "unknown",
+                tuple(base_desc["findings"]),
+            ),
+        ]
+        if adapter_check.status != "not_applicable":
+            checks.append(adapter_check)
+        checks.append(benchmark_check)
+        serialized = [check.as_dict() for check in checks]
+        return with_hub_sources(
+            with_producer(
+                {
+                    "status": combine_statuses(check.status for check in checks),
+                    "checks": serialized,
+                    "benchmark": section,
+                    "findings": [
+                        finding for check in serialized for finding in check["findings"]
+                    ],
+                    "setting_sources": {},
+                    "assumptions": [],
+                    "configuration": None,
+                }
+            )
         )
 
     assert dataset_input is not None
@@ -976,6 +1090,33 @@ def _check_compatibility(
     else:
         setting_sources = {"camera_map": sources} if sources else {}
 
+    base_stats = _describe_consumer_contract(
+        base,
+        native_base,
+        base_desc,
+        inspect_stats=True,
+        action_mode=checkpoint_action_mode,
+    )
+    dataset_stats = _describe_consumer_contract(
+        data, native_data, data_desc, action_mode=dataset_action_mode
+    )
+    benchmark_section = None
+    if resolved_requirements is not None:
+        dependencies, adapter_check = _adapter_base(base, native_base)
+        tokenizer_deps, _unsupported = _tokenizer_dependencies(_read_processors(base))
+        base_desc["load_time_dependencies"] = [*dependencies, *tokenizer_deps]
+        if adapter_check.status != "not_applicable":
+            checks.append(adapter_check)
+        benchmark_section, benchmark_check = check_benchmark_requirements(
+            base_desc,
+            native_base.data,
+            resolved_requirements,
+            camera_map=camera_map,
+            checkpoint_action_mode=checkpoint_action_mode,
+        )
+        checks.append(benchmark_check)
+    # Computed after every check (including the benchmark check) so the
+    # top-level status and exit code reflect an evidenced violation.
     status = combine_statuses(check.status for check in checks)
     if is_trainer and status == "pass":
         argv = [f"--policy.path={location}"]
@@ -989,17 +1130,6 @@ def _check_compatibility(
             },
             "argv": argv,
         }
-
-    base_stats = _describe_consumer_contract(
-        base,
-        native_base,
-        base_desc,
-        inspect_stats=True,
-        action_mode=checkpoint_action_mode,
-    )
-    dataset_stats = _describe_consumer_contract(
-        data, native_data, data_desc, action_mode=dataset_action_mode
-    )
     serialized_checks = [check.as_dict() for check in checks]
     all_findings = [
         finding for check in serialized_checks for finding in check["findings"]
@@ -1022,9 +1152,11 @@ def _check_compatibility(
         "assumptions": assumptions,
         "configuration": configuration,
     }
+    if benchmark_section is not None:
+        report["benchmark"] = benchmark_section
     if is_trainer:
         report["target"] = _TRAINER_CANONICAL
-    return with_hub_sources(report)
+    return with_hub_sources(with_producer(report))
 
 
 def check_compatibility(
@@ -1033,6 +1165,7 @@ def check_compatibility(
     *,
     target: str | None = None,
     target_options: Mapping[str, object] | None = None,
+    requirements: Mapping[str, object] | str | None = None,
     camera_map: Mapping[str, str] | None = None,
     dataset_repo_id: str | None = None,
     dataset_revision: str | None = None,
@@ -1053,13 +1186,20 @@ def check_compatibility(
         dataset: Optional local dataset directory, ``hf://datasets/`` URI, or
             ``ArtifactEvidence``. Required when ``target`` is ``None`` or a
             trainer target; omitted for evaluation targets.
-        target: Consumer target identifier, e.g. ``"lerobot-train@v0.7.0"`` or
-            ``"vla-eval@9b9e6ec"``. Omit (``None``) for generic artifact-to-artifact
-            compatibility checks without consumer config generation.
+        target: Consumer target identifier, e.g. ``"lerobot-train@v0.7.0"``,
+            ``"vla-eval@9b9e6ec"``, or ``"vllm-omni@v0.34.0"``. Omit
+            (``None``) for generic artifact-to-artifact compatibility checks
+            without consumer config generation.
         target_options: Target-specific option mapping (validated strictly per target).
+        requirements: Runner-supplied benchmark requirements as data: a
+            mapping, a built-in suite name (``"libero_object"``), or a path
+            to a JSON document. Harness-agnostic: no configuration is
+            generated, and results group benchmark requirements, policy
+            constraints, and runner choices separately under ``benchmark``.
+            Cannot be combined with ``target``.
         camera_map: Explicit camera mapping (dataset camera keys to policy slots
             for training; benchmark roles ``agentview``/``wrist`` to policy keys
-            for LIBERO evaluation).
+            for LIBERO evaluation and requirements checks).
         dataset_repo_id: Explicit dataset repository ID when inspecting a local
             or staged dataset (Hub URIs supply it automatically).
         dataset_revision: Optional dataset revision for local/staged datasets.
@@ -1075,13 +1215,15 @@ def check_compatibility(
     Returns:
         Compatibility report with ``status``, grouped ``checks``, flattened
         ``findings``, ``setting_sources``, ``assumptions``, and an optional
-        target ``configuration`` when resolvable. No payload bytes are opened.
+        target ``configuration`` when resolvable. Requirements checks add a
+        ``benchmark`` section. No payload bytes are opened.
     """
     return _check_compatibility(
         checkpoint,
         dataset,
         target=target,
         target_options=target_options,
+        requirements=requirements,
         camera_map=camera_map,
         dataset_repo_id=dataset_repo_id,
         dataset_revision=dataset_revision,

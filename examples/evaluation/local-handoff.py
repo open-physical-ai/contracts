@@ -5,6 +5,7 @@ import json
 import shutil
 from hashlib import sha256
 from pathlib import Path
+from struct import pack
 
 from physical_ai_contracts import ArtifactEvidence, check_compatibility
 from physical_ai_contracts._handoff import capture_handoff, verify_handoff
@@ -15,6 +16,25 @@ HARNESS = "vla-eval@9b9e6ec61f64bd55e40575a5f661a6d36320c17f"
 DOCUMENTS = ("config.json", "policy_preprocessor.json", "policy_postprocessor.json")
 REPO = "HuggingFaceVLA/libero"
 DATASET_REVISION = "86958911c0f959db2bbbdb107eb3e17c5f9c798e"
+
+
+def stats_safetensors(entries):
+    """Build the small float32 stats payload a LeRobot state file carries."""
+    header = {}
+    body = b""
+    offset = 0
+    for key, values in entries.items():
+        data = pack(f"<{len(values)}f", *values)
+        header[key] = {
+            "dtype": "F32",
+            "shape": [len(values)],
+            "data_offsets": [offset, offset + len(data)],
+        }
+        offset += len(data)
+        body += data
+    encoded = json.dumps(header).encode()
+    encoded += b" " * (-len(encoded) % 8)
+    return pack("<Q", len(encoded)) + encoded + body
 
 
 def write_json(path, item):
@@ -136,7 +156,16 @@ def pi05_metadata(output):
             "output_features": {action: {"type": "ACTION", "shape": [7]}},
         }
         return ArtifactEvidence(
-            documents={"config.json": json.dumps(config), **processors},
+            documents={
+                "config.json": json.dumps(config),
+                **processors,
+                "normalizer.safetensors": stats_safetensors(
+                    {f"{state}.mean": [0.0] * 8, f"{state}.std": [1.0] * 8}
+                ),
+                "unnormalizer.safetensors": stats_safetensors(
+                    {f"{action}.mean": [0.0] * 7, f"{action}.std": [1.0] * 7}
+                ),
+            },
             file_listing=[
                 "config.json",
                 *processors,

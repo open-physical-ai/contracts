@@ -6,7 +6,13 @@ from hashlib import sha256
 from pathlib import Path
 from typing import cast
 
-from ._evidence import ArtifactEvidence, EvidenceView, relative_path
+from ._evidence import (
+    ArtifactEvidence,
+    EvidenceView,
+    LocalEvidenceGap,
+    SnapshotLayoutViolation,
+    relative_path,
+)
 from ._handoff import _handoff_inventory, _versioned_reference
 from ._hf import HubArtifact
 from ._lerobot import (
@@ -19,7 +25,13 @@ from ._lerobot import (
     _read_processors,
 )
 from ._pi05 import _LIBERO_CAMERAS, _PAD_SLOT, _libero_padding, _padding_finding
-from ._report import CheckResult, Finding, combine_statuses
+from ._report import (
+    CheckResult,
+    Finding,
+    combine_statuses,
+    local_evidence_gap_finding,
+    snapshot_violation_finding,
+)
 from ._resolve import with_sources
 from .reports import ActionMode, CompatibilityReport
 
@@ -358,7 +370,9 @@ def _resolve_spatial(
         return {}, checks
 
     processors = _read_processors(view)
-    proc_meta_check, norm_meta_check = _processor_checks(processors, view.presence)
+    proc_meta_check, norm_meta_check = _processor_checks(
+        processors, view, view.presence
+    )
     checks.append(proc_meta_check)
 
     norm_findings = list(norm_meta_check.findings)
@@ -388,7 +402,19 @@ def _resolve_spatial(
         "policy_preprocessor.json",
         "policy_postprocessor.json",
     ):
-        if (present := view.presence(name)) is not True:
+        try:
+            present = view.presence(name)
+        except LocalEvidenceGap as exc:
+            file_findings.append(
+                local_evidence_gap_finding(name, str(exc), target=name)
+            )
+            continue
+        except SnapshotLayoutViolation as exc:
+            file_findings.append(
+                snapshot_violation_finding(name, str(exc), target=name)
+            )
+            continue
+        if present is not True:
             file_findings.append(
                 Finding(
                     "fail" if present is False else "unknown",
@@ -802,7 +828,13 @@ def _normalization_evidence(processor, direction, feature, kind, width, view):
             )
         ]
     target = relative_path(step.get("state_file"))
-    if target is not None and view.presence(target) is True:
+    try:
+        sidecar_present = target is not None and view.presence(target) is True
+    except (LocalEvidenceGap, SnapshotLayoutViolation):
+        # The reference check already reports the gap; the evidence simply
+        # cannot be established.
+        sidecar_present = False
+    if sidecar_present:
         return {
             "mode": mode,
             "stats_source": "sidecar_reference",

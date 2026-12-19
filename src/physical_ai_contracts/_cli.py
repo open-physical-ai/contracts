@@ -18,12 +18,19 @@ from ._export import (
 from ._inspection import _describe, _validate
 from ._lerobot import _ACTION_MODES
 from ._resolve import _is_uri
+from ._verification import verify_evidence
 
-_EXIT = {"pass": 0, "fail": 1, "unknown": 3}
+_EXIT = {"pass": 0, "fail": 1, "unknown": 3, "not_applicable": 0}
 _VALIDATION_VERDICTS = {
     "pass": "Metadata checks passed; checkpoint loading was not tested.",
     "fail": "Validation failed.",
     "unknown": "Validation inconclusive.",
+}
+_VERIFICATION_VERDICTS = {
+    "pass": "Verification passed; the recorded bytes match.",
+    "fail": "Verification failed.",
+    "unknown": "Verification inconclusive.",
+    "not_applicable": "Nothing recorded to verify.",
 }
 _POLICY_TYPE_SOURCE = "config.json#/type"
 _STATUS_COLORS = {"pass": "32", "fail": "31"}
@@ -57,6 +64,13 @@ def _parse_camera_map(raw: str):
             "Expected --camera-map to be a JSON object or a path to a JSON file."
         )
     return data
+
+
+def _json_argument(raw: str):
+    stripped = raw.strip()
+    if stripped.startswith("{"):
+        return parse_json(stripped.encode("utf-8"))
+    return parse_json(read_small(Path(raw)))
 
 
 def _format_label(report):
@@ -350,6 +364,26 @@ def _print_compatibility(report, *, color=False):
     )
     print(f"{header}: {report['status'].upper()}")
     _print_checks(report["checks"], color=color)
+    benchmark = report.get("benchmark")
+    if benchmark:
+        status = benchmark["status"].replace("_", " ").upper()
+        print(f"Benchmark requirements ({benchmark['suite']}): {status}")
+        for label, key in (
+            ("Benchmark requirements", "benchmark_requirements"),
+            ("Policy constraints", "policy_constraints"),
+            ("Runner choices", "runner_choices"),
+        ):
+            group = benchmark[key]
+            if group:
+                print(f"{label}:")
+                _print_checks(group, color=color)
+    served = report.get("served_load")
+    if served and (served["report"] or served["binding"]):
+        print("Served load (recorded, not verified):")
+        if served["report"]:
+            print(f"  Report: {json.dumps(served['report'], sort_keys=True)}")
+        if served["binding"]:
+            print(f"  Binding: {served['binding']}")
     semantics = report.get("action_semantics")
     if semantics:
         print(f"Action semantics: {semantics['status'].replace('_', ' ')}")
@@ -401,6 +435,61 @@ def _validate_command(args):
     )
 
 
+def _verify_evidence_command(args):
+    record = parse_json(read_small(args.record))
+    result = verify_evidence(record, args.root)
+    data = result.as_dict()
+
+    def print_text(_report):
+        _print_checks([data], color=_use_color(args))
+        print(_VERIFICATION_VERDICTS[data["status"]])
+
+    return data, print_text, _EXIT[data["status"]]
+
+
+def _probe_command(args):
+    # Imported here so offline commands never load the wire transport.
+    from ._probe import probe_endpoint
+
+    observation = _json_argument(args.observation)
+    if not isinstance(observation, dict):
+        raise TypeError("Expected --observation to be a JSON object.")
+    expectations = None
+    if args.expectations is not None:
+        expectations = _json_argument(args.expectations)
+        if not isinstance(expectations, dict):
+            raise TypeError("Expected --expectations to be a JSON object.")
+    report = probe_endpoint(
+        args.endpoint,
+        observation,
+        discovery_url=args.discovery_url,
+        expectations=expectations,
+        profile=args.profile,
+        timeout=args.timeout,
+    )
+
+    def print_text(_report):
+        _print_checks(
+            [
+                report["reachability"],
+                report["request"],
+                report["exchange"],
+                report["advertised"],
+            ],
+            color=_use_color(args),
+        )
+        for finding in report.get("handshake_findings", ()):
+            print(
+                f"Handshake: {finding['status']}: {finding['code']} ({finding['summary']})"
+            )
+        for finding in report.get("discovery_findings", ()):
+            print(
+                f"Discovery: {finding['status']}: {finding['code']} ({finding['summary']})"
+            )
+
+    return report, print_text, _EXIT[report["status"]]
+
+
 def _compatibility_command(args):
     listing_kwargs = {}
     if args.checkpoint_file_listing:
@@ -421,12 +510,17 @@ def _compatibility_command(args):
         target_options["checkpoint_path"] = args.checkpoint_path
     if args.episodes is not None:
         target_options["episodes_per_task"] = args.episodes
+    if args.load_report is not None:
+        target_options["load_report"] = parse_json(read_small(args.load_report))
+    if args.serving_binding is not None:
+        target_options["replica_binding"] = args.serving_binding
 
     report = _check_compatibility(
         args.checkpoint,
         args.dataset,
         target=args.target,
         target_options=target_options or None,
+        requirements=args.requirements,
         camera_map=mapping,
         dataset_repo_id=args.dataset_repo_id,
         dataset_revision=args.dataset_revision,
@@ -567,11 +661,31 @@ def main(argv=None):
     _offline_option(compatibility)
     compatibility.add_argument(
         "--target",
-        help="Consumer target (e.g. lerobot-train@v0.7.0, vla-eval@9b9e6ec); omit for generic checks",
+        help="Consumer target (e.g. lerobot-train@v0.7.0, vla-eval@9b9e6ec, vllm-omni@v0.34.0); omit for generic checks",
     )
     compatibility.add_argument(
         "--camera-map",
         help="Inline JSON object or path to a JSON file mapping cameras to policy slots",
+    )
+    compatibility.add_argument(
+        "--requirements",
+        help=(
+            "Benchmark requirements as data: a built-in suite name "
+            "(libero_object) or a path to a JSON document; harness-agnostic, "
+            "no configuration is generated"
+        ),
+    )
+    compatibility.add_argument(
+        "--load-report",
+        type=Path,
+        help="JSON load report from the serving stack (vllm-omni@v0.34.0 target)",
+    )
+    compatibility.add_argument(
+        "--serving-binding",
+        help=(
+            "Operator attestation naming the replica the load report "
+            "describes (vllm-omni@v0.34.0 target)"
+        ),
     )
     compatibility.add_argument(
         "--dataset-repo-id",
@@ -624,6 +738,68 @@ def main(argv=None):
         "--format", choices=("text", "json", "yaml"), default="text"
     )
     compatibility.set_defaults(handler=_compatibility_command)
+
+    verification = commands.add_parser(
+        "verify-evidence",
+        help="Verify a later mount against the files validate inspected",
+    )
+    verification.add_argument(
+        "root",
+        help="Local artifact directory (or standard cache snapshot) to check",
+    )
+    verification.add_argument(
+        "record",
+        type=Path,
+        help="JSON file: a persisted validate report or a bare path-to-digest map",
+    )
+    verification.add_argument(
+        "--no-color", action="store_true", help="Disable colored terminal statuses"
+    )
+    verification.add_argument(
+        "--format", choices=("text", "json", "yaml"), default="text"
+    )
+    verification.set_defaults(handler=_verify_evidence_command)
+
+    probe = commands.add_parser(
+        "probe-endpoint",
+        help="Probe one policy exchange against a serving endpoint",
+    )
+    probe.add_argument(
+        "endpoint", help="ws:// URL of the inference endpoint (used as supplied)"
+    )
+    probe.add_argument(
+        "--observation",
+        required=True,
+        help="Inline JSON object or path to a JSON file with the representative observation",
+    )
+    probe.add_argument(
+        "--discovery-url",
+        help="Explicit discovery URL; never assumed from the server name",
+    )
+    probe.add_argument(
+        "--expectations",
+        help=(
+            "Inline JSON object or path with the expected contract: "
+            "required_observation_keys, action_width, action_horizon, "
+            "action_dtype, action_bounds"
+        ),
+    )
+    probe.add_argument(
+        "--profile",
+        choices=("openpi", "json"),
+        help="Explicit interface profile: 'openpi' speaks the pinned MessagePack wire protocol ('probe' extra), 'json' a JSON-over-text protocol",
+    )
+    probe.add_argument(
+        "--timeout",
+        type=float,
+        default=10.0,
+        help="Per-operation socket timeout in seconds (default: %(default)s)",
+    )
+    probe.add_argument(
+        "--no-color", action="store_true", help="Disable colored terminal statuses"
+    )
+    probe.add_argument("--format", choices=("text", "json", "yaml"), default="text")
+    probe.set_defaults(handler=_probe_command)
 
     export = commands.add_parser(
         "export",

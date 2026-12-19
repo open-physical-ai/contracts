@@ -3,18 +3,28 @@
 import math
 import re
 from dataclasses import dataclass
+from struct import error as StructError
 from struct import unpack
 from sys import float_info
 from typing import TypeGuard
 
 from ._evidence import (
     EvidenceView,
+    LocalEvidenceGap,
     MissingModelCardReader,
+    SnapshotLayoutViolation,
     classify_presence,
     parse_json,
     relative_path,
 )
-from ._report import CheckResult, Finding, Status, combine_statuses
+from ._report import (
+    CheckResult,
+    Finding,
+    Status,
+    combine_statuses,
+    local_evidence_gap_finding,
+    snapshot_violation_finding,
+)
 
 _PRIMARY = {"checkpoint": "config.json", "dataset": "meta/info.json"}
 _PROCESSORS = ("policy_preprocessor.json", "policy_postprocessor.json")
@@ -101,6 +111,10 @@ def _read(evidence, name, findings, *, required=False, check_presence=False):
         if not isinstance(value, dict):
             raise TypeError("expected a JSON object")
         return value
+    except LocalEvidenceGap as exc:
+        findings.append(local_evidence_gap_finding(name, str(exc), target=name))
+    except SnapshotLayoutViolation as exc:
+        findings.append(snapshot_violation_finding(name, str(exc), target=name))
     except (OSError, TypeError, ValueError, RecursionError) as exc:
         findings.append(
             Finding(
@@ -280,6 +294,16 @@ def _model_card_lineage(evidence, findings, publication):
                 "Model card not inspected",
                 remediation=str(exc),
             )
+        )
+        return
+    except LocalEvidenceGap as exc:
+        findings.append(
+            local_evidence_gap_finding("README.md", str(exc), target="README.md")
+        )
+        return
+    except SnapshotLayoutViolation as exc:
+        findings.append(
+            snapshot_violation_finding("README.md", str(exc), target="README.md")
         )
         return
     except (OSError, ValueError, RecursionError) as exc:
@@ -927,8 +951,14 @@ def _check_reference(value, source, findings, presence, *, directory=False):
             source,
             "a relative processor asset path below the checkpoint root",
         )
-        return
+        return None
     state, detail = classify_presence(presence, target, directory)
+    if state == "layout_violation":
+        findings.append(snapshot_violation_finding(source, detail, target=target))
+        return state
+    if state == "unavailable":
+        findings.append(local_evidence_gap_finding(source, detail, target=target))
+        return state
     if state == "invalid":
         findings.append(
             Finding(
@@ -941,7 +971,7 @@ def _check_reference(value, source, findings, presence, *, directory=False):
                 target=target,
             )
         )
-        return
+        return state
     if state == "unreadable":
         findings.append(
             Finding(
@@ -954,7 +984,7 @@ def _check_reference(value, source, findings, presence, *, directory=False):
                 target=target,
             )
         )
-        return
+        return state
     if state == "unseen":
         finding = Finding(
             "unknown",
@@ -975,8 +1005,9 @@ def _check_reference(value, source, findings, presence, *, directory=False):
             target=target,
         )
     else:
-        return
+        return state
     findings.append(finding)
+    return state
 
 
 def _is_normalization_step(step):
@@ -1012,6 +1043,24 @@ def _check_inline_stats(config, source, findings) -> Status:
     features = config.get("features")
     norm_map = config["norm_map"]
     stats = config["stats"]
+    return _check_stats_values(
+        features,
+        norm_map,
+        stats,
+        f"{source}/config/stats",
+        findings,
+        coverage_source=f"{source}/config/features",
+    )
+
+
+def _check_stats_values(
+    features, norm_map, stats, field, findings, *, target=None, coverage_source=None
+) -> Status:
+    """Check stats values against declared features and normalization modes.
+
+    ``field`` is the JSON pointer prefix for stats findings; ``target`` names
+    the sidecar file for referenced stats and stays unset for inline stats.
+    """
     outcomes: list[Status] = []
     for name, feature in features.items() if isinstance(features, dict) else ():
         if not isinstance(feature, dict) or not _text(feature.get("type")):
@@ -1027,14 +1076,16 @@ def _check_inline_stats(config, source, findings) -> Status:
             outcomes.append("unknown")
             continue
         values = stats.get(name)
-        field = _pointer(f"{source}/config/stats", name)
+        pointer = _pointer(field, name)
         if not isinstance(values, dict):
             findings.append(
                 Finding(
                     "fail",
                     "normalization_feature_stats_missing",
-                    field,
-                    "Declared feature has no inline stats",
+                    pointer,
+                    "Declared feature has no stats"
+                    + (" in the referenced sidecar" if target else " inline"),
+                    target=target,
                 )
             )
             outcomes.append("fail")
@@ -1052,9 +1103,15 @@ def _check_inline_stats(config, source, findings) -> Status:
                     Finding(
                         "fail",
                         "normalization_stat_invalid",
-                        _pointer(field, key),
-                        "Inline stat has missing, nonnumeric, or incompatible values",
+                        _pointer(pointer, key),
+                        (
+                            "Referenced stat has missing, nonnumeric, or "
+                            "incompatible values"
+                            if target
+                            else "Inline stat has missing, nonnumeric, or incompatible values"
+                        ),
                         detail=f"{mode} requires finite {key} values for shape {shape}.",
+                        target=target,
                     )
                 )
         outcomes.append("pass")
@@ -1065,18 +1122,302 @@ def _check_inline_stats(config, source, findings) -> Status:
             Finding(
                 "unknown",
                 "normalization_coverage_unknown",
-                f"{source}/config/features",
-                "Cannot establish which features the inline stats cover",
+                coverage_source or field,
+                "Cannot establish which features the stats cover",
             )
         )
         return "unknown"
     return "pass"
 
 
-def _check_normalization_source(step, source, findings, presence) -> Status:
-    if "state_file" in step:
-        _check_reference(step["state_file"], f"{source}/state_file", findings, presence)
+_ALL_STAT_KEYS = frozenset().union(*_STATS_KEYS.values())
+_FLOAT_DTYPES = {"F16": "e", "F32": "f", "F64": "d"}
+
+
+def _nest_values(values, shape):
+    """Rebuild a nested list so rank survives shape validation."""
+    if not shape:
+        return values[0]
+    if len(shape) == 1:
+        return values
+    step = len(values) // shape[0]
+    return [
+        _nest_values(values[index * step : (index + 1) * step], shape[1:])
+        for index in range(shape[0])
+    ]
+
+
+def _check_referenced_stats(step, source, findings, evidence, state) -> Status:
+    """Validate the content of a referenced stats sidecar, bounded.
+
+    Returns ``unknown`` whenever the bytes cannot be inspected; the reference
+    check has already reported missing, unseen, unreadable, or invalid
+    references, so those cases stay silent here.
+    """
+    raw_name = step.get("state_file")
+    name = relative_path(raw_name) if isinstance(raw_name, str) else raw_name
+    if state != "present" or name is None:
+        return "unknown"
+    if not name.endswith((".safetensors", ".json")):
+        findings.append(
+            Finding(
+                "unknown",
+                "normalization_stats_format_unsupported",
+                f"{source}/state_file",
+                "Referenced stats sidecar format is not supported for content checks",
+                detail=(
+                    "Supported formats are JSON stats files and SafeTensors "
+                    f"state files; {name!r} was not opened."
+                ),
+                target=name,
+            )
+        )
+        return "unknown"
+    try:
+        data = evidence.read(name, max_bytes=_MAX_STATS_BYTES)
+    except (LocalEvidenceGap, SnapshotLayoutViolation) as exc:
+        # The reference check reports gaps and violations it can see; a
+        # present entry that fails on read has no other diagnostic.
+        if state == "present":
+            findings.append(
+                Finding(
+                    "unknown",
+                    "normalization_stats_unread",
+                    f"{source}/state_file",
+                    "Referenced stats sidecar presence is established but its bytes could not be read",
+                    detail=str(exc),
+                    target=name,
+                )
+            )
+        return "unknown"
+    except (OSError, ValueError, RecursionError) as exc:
+        findings.append(
+            Finding(
+                "unknown",
+                "normalization_stats_unread",
+                f"{source}/state_file",
+                "Referenced stats sidecar presence is established but its bytes could not be inspected",
+                detail=str(exc),
+                target=name,
+            )
+        )
+        return "unknown"
+    if data is None:
+        findings.append(
+            Finding(
+                "unknown",
+                "normalization_stats_unread",
+                f"{source}/state_file",
+                "Referenced stats sidecar presence is established but its bytes were not supplied",
+                remediation="Supply the sidecar bytes to validate the referenced stats.",
+                target=name,
+            )
+        )
+        return "unknown"
+    if isinstance(data, str):
+        data = data.encode()
+    if name.endswith(".json"):
+        return _check_json_stats(data, name, step, source, findings)
+    return _check_safetensors_stats(data, name, step, source, findings)
+
+
+def _check_safetensors_stats(data, sidecar, step, source, findings) -> Status:
+    try:
+        from safetensors import SafetensorError, deserialize
+    except ImportError:
+        findings.append(
+            Finding(
+                "unknown",
+                "normalization_stats_reader_missing",
+                f"{source}/state_file",
+                "Stats sidecar is staged but the optional safetensors reader is not installed",
+                remediation="Install the stats extra to validate the referenced stats.",
+                target=sidecar,
+            )
+        )
+        return "unknown"
+    try:
+        entries = list(deserialize(data))
+    except (ValueError, IndexError, OSError, SafetensorError) as exc:
+        findings.append(
+            Finding(
+                "fail",
+                "normalization_stats_invalid",
+                f"{source}/state_file",
+                "Referenced stats sidecar is not valid safetensors",
+                detail=str(exc),
+                target=sidecar,
+            )
+        )
+        return "fail"
+    stats = {}
+    for key, tensor in entries:
+        feature, _, stat = key.rpartition(".")
+        if not feature or stat not in _ALL_STAT_KEYS:
+            continue  # Unrelated metadata tensors do not make the sidecar unusable.
+        code = _FLOAT_DTYPES.get(tensor["dtype"])
+        shape = tensor["shape"]
+        if code is None:
+            findings.append(
+                Finding(
+                    "unknown",
+                    "normalization_stats_dtype_unsupported",
+                    f"{source}/state_file",
+                    "Referenced stats sidecar carries a dtype this reader cannot decode",
+                    detail=f"{key!r} has dtype {tensor['dtype']}.",
+                    remediation=(
+                        "Re-export the stats with float16, float32, or float64 values."
+                    ),
+                    target=sidecar,
+                )
+            )
+            return "unknown"
+        count = 1
+        for dim in shape:
+            if type(dim) is not int or dim < 0:
+                findings.append(
+                    Finding(
+                        "fail",
+                        "normalization_stats_invalid",
+                        f"{source}/state_file",
+                        "Referenced stats sidecar carries an unreadable stats entry",
+                        detail=f"{key!r} has an invalid shape {shape!r}.",
+                        target=sidecar,
+                    )
+                )
+                return "fail"
+            count *= dim
+        if count == 0:
+            findings.append(
+                Finding(
+                    "fail",
+                    "normalization_stats_invalid",
+                    f"{source}/state_file",
+                    "Referenced stats sidecar carries an empty stats entry",
+                    detail=f"{key!r} has shape {shape!r} with no values.",
+                    target=sidecar,
+                )
+            )
+            return "fail"
+        try:
+            values = unpack(f"<{count}{code}", tensor["data"])
+        except (ValueError, StructError) as exc:
+            findings.append(
+                Finding(
+                    "fail",
+                    "normalization_stats_invalid",
+                    f"{source}/state_file",
+                    "Referenced stats sidecar carries an unreadable stats entry",
+                    detail=f"{key!r}: {exc}.",
+                    target=sidecar,
+                )
+            )
+            return "fail"
+        if not all(math.isfinite(value) for value in values):
+            findings.append(
+                Finding(
+                    "fail",
+                    "normalization_stats_invalid",
+                    f"{source}/state_file",
+                    "Referenced stats sidecar carries non-finite values",
+                    detail=f"{key!r} contains NaN or infinity.",
+                    target=sidecar,
+                )
+            )
+            return "fail"
+        # Keep the declared rank so shape validation matches inline stats.
+        stats.setdefault(feature, {})[stat] = _nest_values(list(values), shape)
+    if not stats:
+        findings.append(
+            Finding(
+                "fail",
+                "normalization_stats_invalid",
+                f"{source}/state_file",
+                "Referenced stats sidecar carries no usable stats entries",
+                detail="No tensor is named feature.stat with a known statistic.",
+                target=sidecar,
+            )
+        )
+        return "fail"
+    return _check_declared_stats(step, stats, sidecar, source, findings)
+
+
+def _check_json_stats(data, sidecar, step, source, findings) -> Status:
+    try:
+        stats = parse_json(data)
+    except (ValueError, RecursionError) as exc:
+        findings.append(
+            Finding(
+                "fail",
+                "normalization_stats_invalid",
+                f"{source}/state_file",
+                "Referenced stats file is not valid JSON",
+                detail=str(exc),
+                target=sidecar,
+            )
+        )
+        return "fail"
+    usable = {}
+    if isinstance(stats, dict):
+        for feature, values in stats.items():
+            if not isinstance(values, dict):
+                continue
+            kept = {
+                stat: value
+                for stat, value in values.items()
+                if stat in _ALL_STAT_KEYS and _numeric_shape(value) is not None
+            }
+            if kept:
+                usable[feature] = kept
+    if not usable:
+        findings.append(
+            Finding(
+                "fail",
+                "normalization_stats_invalid",
+                f"{source}/state_file",
+                "Referenced stats file carries no usable stats entries",
+                detail="Expected features mapped to numeric stats such as mean and std.",
+                target=sidecar,
+            )
+        )
+        return "fail"
+    return _check_declared_stats(step, usable, sidecar, source, findings)
+
+
+def _check_declared_stats(step, stats, sidecar, source, findings) -> Status:
+    """Validate sidecar stats against the step's declared features, if any.
+
+    A step with no declarations gets structural validation only (the file
+    parsed and carries finite, usable stats). Once the step declares
+    features or modes, coverage is checkable, and partial declarations are
+    an unknown — mirroring the inline-stats checker.
+    """
+    config = step.get("config")
+    config = config if isinstance(config, dict) else {}
+    features = config.get("features")
+    norm_map = config.get("norm_map")
+    declared = (isinstance(features, dict) and features) or (
+        isinstance(norm_map, dict) and norm_map
+    )
+    if not declared:
         return "pass"
+    return _check_stats_values(
+        features if isinstance(features, dict) else {},
+        norm_map if isinstance(norm_map, dict) else {},
+        stats,
+        f"{source}/state_file",
+        findings,
+        target=sidecar,
+        coverage_source=f"{source}/config/features",
+    )
+
+
+def _check_normalization_source(step, source, findings, presence, evidence) -> Status:
+    if "state_file" in step:
+        state = _check_reference(
+            step["state_file"], f"{source}/state_file", findings, presence
+        )
+        return _check_referenced_stats(step, source, findings, evidence, state)
     config = step.get("config")
     config = config if isinstance(config, dict) else {}
     norm_map = config.get("norm_map")
@@ -1195,7 +1536,7 @@ def _check_processor_metadata(processors, presence):
     )
 
 
-def _check_normalization_metadata(processors, presence):
+def _check_normalization_metadata(processors, evidence, presence):
     findings = []
     outcomes: list[Status] = []
     for processor in processors:
@@ -1209,7 +1550,9 @@ def _check_normalization_metadata(processors, presence):
             elif _is_normalization_step(step):
                 source = f"{processor.name}#/steps/{index}"
                 outcomes.append(
-                    _check_normalization_source(step, source, findings, presence)
+                    _check_normalization_source(
+                        step, source, findings, presence, evidence
+                    )
                 )
     return CheckResult(
         "normalization_stats",
@@ -1219,15 +1562,15 @@ def _check_normalization_metadata(processors, presence):
     )
 
 
-_PROCESSOR_CHECKS = (_check_processor_metadata, _check_normalization_metadata)
-
-
 def _read_processors(evidence):
     return tuple(_read_processor_metadata(evidence, name) for name in _PROCESSORS)
 
 
-def _processor_checks(processors, presence):
-    return tuple(check(processors, presence) for check in _PROCESSOR_CHECKS)
+def _processor_checks(processors, evidence, presence):
+    return (
+        _check_processor_metadata(processors, presence),
+        _check_normalization_metadata(processors, evidence, presence),
+    )
 
 
 def validate(
@@ -1242,7 +1585,8 @@ def validate(
 
     Pass a local root or :class:`ArtifactEvidence`. For a local root without a
     file listing, check references on disk. An explicit listing replaces those
-    lookups; only a complete listing establishes absence. Assets are not opened.
+    lookups; only a complete listing establishes absence. Referenced stats
+    sidecars are read with bounded reads; other assets are not opened.
     ``adapter_base_revision`` supplies a full Hub commit SHA for a declared PEFT base.
     """
     evidence = EvidenceView(artifact, file_listing, file_listing_complete)
@@ -1257,7 +1601,9 @@ def validate(
         )
     ]
     if native.kind == "checkpoint" and native.format_basis is not None:
-        checks.extend(_processor_checks(_read_processors(evidence), evidence.presence))
+        checks.extend(
+            _processor_checks(_read_processors(evidence), evidence, evidence.presence)
+        )
     dependencies, adapter_check = _adapter_base(evidence, native, adapter_base_revision)
     if adapter_check.status != "not_applicable":
         checks.append(adapter_check)
@@ -1270,4 +1616,5 @@ def validate(
         "status": combine_statuses(check.status for check in checks),
         "checks": serialized,
         "findings": [finding for check in serialized for finding in check["findings"]],
+        "inspected": dict(sorted(evidence.inspected.items())),
     }
