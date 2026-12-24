@@ -5,10 +5,18 @@ import json
 import os
 import shlex
 import sys
+from collections.abc import Mapping
 from functools import partial
 from pathlib import Path
 
 from ._compatibility import _check_compatibility
+from ._curate import (
+    ContractAnswerError,
+    _yaml_module,
+    analyze_curation,
+    build_curated_card,
+    push_curated_card,
+)
 from ._evidence import parse_json, read_small
 from ._export import (
     DEFAULT_OCI_PREFIX,
@@ -589,6 +597,299 @@ def _export_oci_command(args):
     return None, None, 0
 
 
+# --- curate ------------------------------------------------------------------
+
+_CURATE_LABELS = {
+    "embodiment": "Embodiment",
+    "rate_hz": "Control rate",
+    "streams": "Streams",
+    "constraints": "Constraints",
+    "revisions": "Revision pins",
+}
+
+
+def _curate_category(path):
+    for category in _CURATE_LABELS:
+        if path == category or path.startswith(f"{category}."):
+            return category
+    return "other"
+
+
+def _plan_streams(plan):
+    descriptor = plan.native.descriptor
+    if plan.kind == "dataset":
+        return descriptor.streams
+    return {**descriptor.inputs, **descriptor.outputs}
+
+
+def _split_stream_path(rest, stream_keys):
+    """Split ``<key>`` or ``<key>.<field>`` against the known stream keys."""
+    for key in sorted(stream_keys, key=len, reverse=True):
+        if rest == key:
+            return key, None
+        if rest.startswith(key + "."):
+            return key, rest[len(key) + 1 :]
+    return None, None
+
+
+def _curate_coverage(path, stream_keys):
+    """The missing-field subtree one confirmed suggestion at ``path`` fills."""
+    if path.startswith("streams."):
+        key, field = _split_stream_path(path[len("streams.") :], stream_keys)
+        if key is not None and field is None:
+            # A block suggestion covers its whole subtree: accepting it fills
+            # every missing sub-field; skipping suppresses their prompts.
+            return {f"streams.{key}"}
+    return {path}
+
+
+def _covers(covered, name):
+    return any(name == item or name.startswith(f"{item}.") for item in covered)
+
+
+def _curate_items(plan, stream_keys):
+    """Category-grouped walk items: suggestions, then uncovered missing fields."""
+    grouped: dict[str, list] = {category: [] for category in _CURATE_LABELS}
+    covered = set()
+    for suggestion in plan.suggestions:
+        grouped.setdefault(_curate_category(suggestion.path), []).append(
+            (suggestion.path, suggestion.value, suggestion.basis)
+        )
+        covered.update(_curate_coverage(suggestion.path, stream_keys))
+    for name in plan.missing_fields:
+        if not _covers(covered, name):
+            grouped.setdefault(_curate_category(name), []).append((name, None, None))
+    order = [*_CURATE_LABELS, *(c for c in grouped if c not in _CURATE_LABELS)]
+    return [(category, grouped[category]) for category in order if grouped[category]]
+
+
+def _parse_curate_value(reply):
+    yaml = _yaml_module()
+    try:
+        return yaml.safe_load(reply)
+    except yaml.YAMLError as exc:
+        raise ContractAnswerError(
+            f"Could not parse the typed override {reply!r} as YAML: {exc}"
+        ) from exc
+
+
+def _require_block(value, path):
+    """Reject scalar overrides for block-shaped contract paths."""
+    if not isinstance(value, Mapping):
+        raise ContractAnswerError(
+            f"The override for {path} must be a mapping of contract fields, "
+            f"got {value!r}."
+        )
+    return value
+
+
+def _curate_yaml(value):
+    return _yaml_module().safe_dump(value, sort_keys=False, allow_unicode=True)
+
+
+def _apply_curate_answer(answers, path, value, stream_keys):
+    if path == "embodiment":
+        block = _require_block(value, path)
+        answers.setdefault("embodiment", {}).update(block)
+    elif path.startswith("embodiment."):
+        answers.setdefault("embodiment", {})[path[len("embodiment.") :]] = value
+    elif path == "rate_hz":
+        answers["rate_hz"] = value
+    elif path == "constraints":
+        entries = value if isinstance(value, list) else [value]
+        answers["constraints"].extend(entries)
+    elif path.startswith("revisions."):
+        answers["revisions"][path[len("revisions.") :]] = value
+    elif path.startswith("streams."):
+        key, field = _split_stream_path(path[len("streams.") :], stream_keys)
+        if key is None:
+            return
+        block = answers["streams"].setdefault(key, {})
+        if field is None:
+            block.update(_require_block(value, path))
+        else:
+            block[field] = value
+    else:
+        answers[path] = value
+
+
+_REAL_INPUT = input  # The process input, captured before any test patches it.
+
+
+def _default_curate_input():
+    """Adapt ``builtins.input`` so prompts never pollute stdout.
+
+    A patched or injected callable receives the prompt text (the wizard
+    echoes it to the error stream itself); the real builtin would echo the
+    prompt to stdout, so it is called bare.
+    """
+    current = input
+    if current is not _REAL_INPUT:
+        return current
+
+    def echo_input(prompt=""):
+        return _REAL_INPUT()
+
+    return echo_input
+
+
+def _curate_wizard(plan, build, *, input_fn=None, err_stream=None):
+    """Collect confirmed contract answers interactively; ``None`` = canceled.
+
+    Walks the plan's suggestions (and any uncovered missing fields) category
+    by category, showing each value with its basis. ``input_fn`` and
+    ``err_stream`` are injectable for deterministic testing; prompts always
+    render on the error stream so stdout stays reserved for the card.
+    ``build`` turns the confirmed answers into a :class:`CuratedCardResult`;
+    the minimized overlay preview is shown before the explicit final
+    confirmation.
+    """
+    if err_stream is None:
+        err_stream = sys.stderr
+    if input_fn is None:
+        input_fn = _default_curate_input()
+
+    def say(text=""):
+        print(text, file=err_stream)
+
+    def ask(prompt):
+        print(prompt, end="", file=err_stream, flush=True)
+        return input_fn(prompt)
+
+    stream_keys = _plan_streams(plan)
+    say(f"Curating {plan.kind}: {len(stream_keys)} native stream(s).")
+    if plan.existing_contract is not None:
+        say(
+            "An existing physical_ai_contract block was found; "
+            "its declarations are pre-selected below."
+        )
+    say("Missing semantic fields:")
+    for name in plan.missing_fields:
+        say(f"  {name}")
+
+    answers: dict[str, object] = {"streams": {}, "revisions": {}, "constraints": []}
+    for category, items in _curate_items(plan, stream_keys):
+        say(f"{_CURATE_LABELS.get(category, category)}:")
+        for path, value, basis in items:
+            if value is None:
+                reply = ask(f"{path}: type a value or '-' to skip: ").strip()
+                if not reply or reply == "-":
+                    continue
+                confirmed = _parse_curate_value(reply)
+            else:
+                say(f"  {path} = {json.dumps(value, default=str)}")
+                say(f"    basis: {basis}")
+                reply = ask(
+                    f"{path}: [Enter] accept, type an override, or '-' to skip: "
+                ).strip()
+                if reply == "-":
+                    continue
+                confirmed = value if not reply else _parse_curate_value(reply)
+            _apply_curate_answer(answers, path, confirmed, stream_keys)
+
+    cleaned = {key: value for key, value in answers.items() if value}
+    result = build(cleaned)
+    say("Minimized physical_ai_contract overlay:")
+    for line in _curate_yaml(result.contract).splitlines():
+        say(f"  {line}")
+    say(_curate_summary_line(result.validation))
+    if ask("Apply and emit curated README.md? [y/N] ").strip().lower() not in (
+        "y",
+        "yes",
+    ):
+        say("Canceled; nothing was written or pushed.")
+        return None
+    return result
+
+
+def _curate_summary_line(validation):
+    semantic = next(
+        (
+            check
+            for check in validation["checks"]
+            if check["check_id"] == "semantic_contract"
+        ),
+        None,
+    )
+    line = f"Validation status: {validation['status']}"
+    if semantic is not None:
+        line += f"; semantic_contract: {semantic['status']}"
+    return line
+
+
+def _load_contract_answers(path):
+    data = read_small(path)
+    try:
+        answers = parse_json(data)
+    except ValueError:
+        yaml = _yaml_module()
+        try:
+            answers = yaml.safe_load(data)
+        except yaml.YAMLError as exc:
+            raise ValueError(f"Could not parse {path} as JSON or YAML.") from exc
+    if not isinstance(answers, dict):
+        raise TypeError(
+            f"Expected {path} to hold a JSON or YAML object of "
+            "physical_ai_contract fields."
+        )
+    return answers
+
+
+def _curate_command(args):
+    if args.target_revision and not args.push_to_hub:
+        raise ValueError("--target-revision is only valid with --push-to-hub.")
+    if args.commit_message and not args.push_to_hub:
+        raise ValueError("--commit-message is only valid with --push-to-hub.")
+    build_kwargs = {
+        "kind": args.kind,
+        "base_model": args.base_model,
+        "base_model_relation": args.base_model_relation,
+        "datasets": args.dataset,
+        "source_datasets": args.source_dataset,
+        "license": args.license,
+        "tags": args.tag,
+        "offline": args.offline,
+    }
+    if args.contract is not None:
+        answers = _load_contract_answers(args.contract)
+        try:
+            result = build_curated_card(args.root, answers, **build_kwargs)
+        except ContractAnswerError as exc:
+            print(str(exc), file=sys.stderr)
+            return None, None, 1
+        print(_curate_summary_line(result.validation), file=sys.stderr)
+    else:
+        if not sys.stdin.isatty():
+            raise ValueError(
+                "curate requires --contract FILE when stdin is not a TTY; "
+                "interactive curation needs a terminal."
+            )
+        plan = analyze_curation(args.root, kind=args.kind, offline=args.offline)
+        build = partial(build_curated_card, args.root, **build_kwargs)
+        try:
+            result = _curate_wizard(plan, build)
+        except ContractAnswerError as exc:
+            print(str(exc), file=sys.stderr)
+            return None, None, 1
+        if result is None:
+            return None, None, 0
+    if args.push_to_hub is not None:
+        push_kwargs: dict[str, object] = {"revision": args.target_revision}
+        if args.commit_message is not None:
+            push_kwargs["commit_message"] = args.commit_message
+        url = push_curated_card(
+            args.push_to_hub,
+            result.card_text,
+            kind=result.validation["kind"],
+            **push_kwargs,
+        )
+        if url:
+            print(url)
+    else:
+        _write_or_print(result.card_text, args.output)
+    return None, None, 0
+
+
 def _offline_option(command):
     command.add_argument(
         "--offline",
@@ -896,6 +1197,64 @@ def main(argv=None):
         "--output", type=Path, help="Write annotations to FILE instead of stdout"
     )
     oci.set_defaults(handler=_export_oci_command)
+
+    curate = commands.add_parser(
+        "curate",
+        help="Curate a physical_ai_contract into the artifact's README card",
+    )
+    curate.add_argument("root", help="Local artifact directory or hf:// repository URI")
+    _offline_option(curate)
+    curate.add_argument("--kind", choices=("checkpoint", "dataset"))
+    curate.add_argument(
+        "--contract",
+        type=Path,
+        help="Confirmed contract answers as a JSON or YAML file (required when stdin is not a TTY)",
+    )
+    curate.add_argument(
+        "--base-model",
+        action="append",
+        help="Hub base model ID (repeatable; checkpoints only)",
+    )
+    curate.add_argument(
+        "--base-model-relation",
+        choices=_RELATIONS,
+        help="Relationship to base_model (checkpoints only)",
+    )
+    curate.add_argument(
+        "--dataset",
+        action="append",
+        help="Hub training dataset ID (repeatable; checkpoints only)",
+    )
+    curate.add_argument(
+        "--source-dataset",
+        action="append",
+        help="Hub source dataset ID (repeatable; datasets only)",
+    )
+    curate.add_argument("--license", help="SPDX license identifier")
+    curate.add_argument("--tag", action="append", help="Tag to append (repeatable)")
+    curate_dest = curate.add_mutually_exclusive_group()
+    curate_dest.add_argument(
+        "--output",
+        type=Path,
+        help="Write the curated README.md to FILE instead of stdout",
+    )
+    curate_dest.add_argument(
+        "--push-to-hub",
+        metavar="REPO_ID",
+        help="Upload only the curated README.md to this Hub repository",
+    )
+    curate.add_argument(
+        "--commit-message",
+        help=(
+            "Commit message for --push-to-hub (default: Update README.md "
+            "with physical_ai_contract metadata)"
+        ),
+    )
+    curate.add_argument(
+        "--target-revision",
+        help="Branch to commit to (only valid with --push-to-hub)",
+    )
+    curate.set_defaults(handler=_curate_command)
 
     args = parser.parse_args(argv)
 
