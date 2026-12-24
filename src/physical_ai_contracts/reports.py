@@ -419,6 +419,7 @@ class DescriptionReport(TypedDict):
     policy_type_source: NotRequired[str]
     sources: NotRequired[dict[str, SourceDict]]
     lineage_tree: NotRequired[dict[str, object]]
+    descriptor: NotRequired[dict[str, Any]]
 
 
 class ValidationReport(TypedDict):

@@ -4,6 +4,17 @@ from collections.abc import Mapping
 from pathlib import Path
 
 from ._evidence import parse_json, read_small
+from ._matching import check_descriptors, match_finding
+from ._model import (
+    CameraStream,
+    ChannelGroup,
+    Embodiment,
+    EnvironmentDescriptor,
+    LanguageStream,
+    Normalization,
+    StreamRole,
+    VectorStream,
+)
 from ._pi05 import _libero_padding
 from ._report import CheckResult, Finding, Status, combine_statuses
 
@@ -31,6 +42,12 @@ _SUITES = {
 _PI05_LIBERO_ROLES = {
     "agentview": "observation.images.image",
     "wrist": "observation.images.image2",
+}
+
+# Camera-role physical placements shared by the environment descriptor.
+_ROLE_PLACEMENTS = {
+    "agentview": ("exterior", "world"),
+    "wrist": ("wrist", "link"),
 }
 
 _REQUIREMENT_KEYS = frozenset(
@@ -168,6 +185,123 @@ def _validated(data):
     return result
 
 
+def _libero_groups(action_mode):
+    """The curated LIBERO state and action group semantics (mapping §5.1)."""
+    state = (
+        ChannelGroup(
+            name="ee_position", indices=(0, 1, 2), quantity="ee_position", unit="m"
+        ),
+        ChannelGroup(
+            name="ee_orientation",
+            indices=(3, 4, 5),
+            quantity="ee_orientation",
+            unit="rad",
+            orientation="axis_angle",
+        ),
+        ChannelGroup(
+            name="gripper", indices=(6, 7), quantity="gripper_opening", unit="m"
+        ),
+    )
+    action = (
+        ChannelGroup(
+            name="ee_position",
+            indices=(0, 1, 2),
+            quantity="ee_position",
+            unit="m",
+            mode=action_mode,
+        ),
+        ChannelGroup(
+            name="ee_orientation",
+            indices=(3, 4, 5),
+            quantity="ee_orientation",
+            unit="rad",
+            mode=action_mode,
+            orientation="axis_angle",
+        ),
+        ChannelGroup(
+            name="gripper",
+            indices=(6,),
+            quantity="gripper_opening",
+            unit="normalized",
+            mode="absolute",
+            gripper="binary_neg1_pos1_open_low",
+        ),
+    )
+    return state, action
+
+
+def _environment_descriptor(requirements):
+    """The suite's environment contract as an :class:`EnvironmentDescriptor`.
+
+    Returns ``None`` unless the requirements express the full closed loop
+    (cameras, state width, action width, and action mode): a partial
+    environment cannot require every candidate input to bind, so the
+    brownfield checks stay in charge. Requirements matching the built-in
+    ``libero_object`` suite additionally carry its curated state and
+    action group semantics, the instruction stream, and frame conventions.
+    """
+    cameras = requirements["cameras"]
+    state_width = requirements["state_width"]
+    action_width = requirements["action_width"]
+    mode = requirements["action_mode"]
+    if not (cameras and state_width and action_width and mode):
+        return None
+    curated = requirements == resolve_requirements("libero_object")
+    embodiment = (
+        Embodiment(
+            platform="franka_panda", variant="libero_panda", morphology="single_arm"
+        )
+        if curated
+        else None
+    )
+    state_groups, action_groups = _libero_groups(mode) if curated else ((), ())
+    frame = "base_link" if curated else None
+    axis = "ROS_FLU" if curated else None
+    outputs: dict = {}
+    for role, resolution in cameras.items():
+        location, mount = _ROLE_PLACEMENTS.get(role, (None, None))
+        outputs[role] = CameraStream(
+            resolution=tuple(resolution),
+            channels=3,
+            layout="HWC",
+            color="rgb",
+            role=role if role in StreamRole else None,
+            location=location,
+            mount=mount,
+            normalization=Normalization(state="raw"),
+        )
+    outputs["observation.state"] = VectorStream(
+        width=state_width,
+        role="proprioception",
+        mode="absolute" if curated else None,
+        frame=frame,
+        axis_convention=axis,
+        normalization=Normalization(state="raw"),
+        groups=state_groups,
+    )
+    if curated:
+        outputs["task_instruction"] = LanguageStream(
+            role="task_instruction", format="raw_text"
+        )
+    inputs = {
+        "action": VectorStream(
+            width=action_width,
+            role="control_target",
+            mode=mode,
+            frame=frame,
+            axis_convention=axis,
+            normalization=Normalization(state="raw"),
+            groups=action_groups,
+        )
+    }
+    return EnvironmentDescriptor(
+        name=requirements["suite"],
+        embodiment=embodiment,
+        inputs=inputs,
+        outputs=outputs,
+    )
+
+
 def _declared_features(description, role, feature_type):
     return {
         feature["name"]: feature
@@ -191,6 +325,69 @@ def _declared_mode(description, override):
     return None, "config.json#/use_relative_actions"
 
 
+# Match outcomes map onto check statuses: direct matches and mechanical
+# bridges satisfy a requirement; model-dependent bridges and missing
+# evidence stay unknown; contradictions and ambiguity fail.
+_OUTCOME_STATUS = {
+    "direct_match": "pass",
+    "bridgeable_mechanical": "pass",
+    "bridgeable_model_dependent": "unknown",
+    "unknown": "unknown",
+    "ambiguous": "fail",
+    "incompatible": "fail",
+}
+
+
+def _match_check(match, check_id, label, *, source, unbound_message, unbound_code):
+    """One requirement check from a semantic stream match.
+
+    ``None`` means no candidate stream establishes the requirement at all
+    (``unknown``). A match whose producer stayed unbound is an established
+    binding failure — ambiguity or a missing required stream — and fails
+    the requirement instead of downgrading to an assignment unknown.
+    """
+    if match is None:
+        return CheckResult(
+            check_id,
+            label,
+            "unknown",
+            (
+                Finding(
+                    "unknown",
+                    unbound_code,
+                    source,
+                    unbound_message,
+                    remediation="Use a candidate that declares the stream.",
+                ),
+            ),
+        )
+    if match.producer_key is None:
+        detail = (
+            match.detail or f"the binding failed ({match.outcome.replace('_', ' ')})"
+        )
+        return CheckResult(
+            check_id,
+            label,
+            "fail",
+            (
+                Finding(
+                    "fail",
+                    "stream_binding_failed",
+                    source,
+                    f"The suite's stream failed to bind: {detail}",
+                    target=match.consumer_key,
+                ),
+            ),
+        )
+    finding = match_finding(match)
+    return CheckResult(
+        check_id,
+        label,
+        _OUTCOME_STATUS[match.outcome],
+        (finding,) if finding is not None else (),
+    )
+
+
 def check_benchmark_requirements(
     description,
     native_config,
@@ -198,6 +395,7 @@ def check_benchmark_requirements(
     *,
     camera_map=None,
     checkpoint_action_mode=None,
+    contract_ir=None,
 ):
     """Check a candidate against runner-supplied benchmark requirements.
 
@@ -208,6 +406,12 @@ def check_benchmark_requirements(
     candidate declares), and runner choices (what the runner supplies).
     Only declared evidence is compared; undisclosed semantics stay
     ``unknown`` and nothing is inferred from tensor shapes alone.
+
+    When ``contract_ir`` supplies the candidate's semantic-model projection
+    and the requirements express the full closed loop, camera roles,
+    widths, and the action mode resolve through the semantic matcher
+    against the suite's :class:`EnvironmentDescriptor` — zero flags for
+    curated candidates. Uncurated candidates keep the brownfield checks.
     """
     cameras = _declared_features(description, "input", "VISUAL")
     inputs = _declared_features(description, "input", "STATE")
@@ -226,247 +430,471 @@ def check_benchmark_requirements(
     padding = _libero_padding(native_config, set(cameras))
     profile_active = description.get("policy_type") == "pi05" and padding is True
 
+    contract_compat = None
+    env_descriptor = _environment_descriptor(requirements)
+    if contract_ir is not None and env_descriptor is not None:
+        contract_compat = check_descriptors(
+            contract_ir.descriptor, env_descriptor, explicit_map=camera_map
+        )
+
     benchmark: list[CheckResult] = []
     policy: list[CheckResult] = []
     runner: list[CheckResult] = []
 
     # Camera roles.
-    role_slots = dict(camera_map) if isinstance(camera_map, Mapping) else None
-    if role_slots is None and profile_active:
-        role_slots = dict(_PI05_LIBERO_ROLES)
-    for role, resolution in (requirements["cameras"] or {}).items():
-        findings: list[Finding] = []
-        status: Status = "unknown"
-        if not description["features"]:
-            # No feature declarations at all: the candidate's cameras are
-            # unavailable evidence, not an evidenced mismatch.
-            findings.append(
-                Finding(
-                    "unknown",
-                    "camera_declarations_unknown",
-                    f"requirements.cameras.{role}",
+    if contract_compat is not None:
+        observation_matches = contract_compat.reports[0].matches
+        checkpoint_inputs = contract_ir.descriptor.inputs
+        for role, resolution in (requirements["cameras"] or {}).items():
+            env_stream = env_descriptor.outputs[role]
+            # The consumer slot declaring this view's role is the
+            # designated slot: it decides the check whether it bound or
+            # failed, so a pad slot grabbing the leftover view cannot mask
+            # an established failure.
+            designated = [
+                candidate
+                for candidate in observation_matches
+                if (stream := checkpoint_inputs.get(candidate.consumer_key)) is not None
+                and isinstance(stream, CameraStream)
+                and stream.role == env_stream.role
+            ]
+            bound = [
+                candidate
+                for candidate in designated
+                if candidate.producer_key is not None
+            ]
+            if designated:
+                match = bound[0] if bound else designated[0]
+            else:
+                match = next(
                     (
-                        f"The candidate declares no features, so no camera "
-                        f"slot can be established for the {role} role"
+                        candidate
+                        for candidate in observation_matches
+                        if candidate.producer_key == role
                     ),
-                    remediation=(
-                        "Use a candidate with feature declarations, or "
-                        "supply a map once declarations are available."
-                    ),
-                    target=role,
+                    None,
                 )
-            )
             benchmark.append(
-                CheckResult(
-                    f"camera_role:{role}", f"Camera role {role}", status, findings
+                _match_check(
+                    match,
+                    f"camera_role:{role}",
+                    f"Camera role {role}",
+                    source=f"requirements.cameras.{role}",
+                    unbound_message=(
+                        f"No candidate slot binds the {role} view the suite supplies"
+                    ),
+                    unbound_code="camera_role_unassigned",
                 )
             )
-            continue
-        slot = (role_slots or {}).get(role)
-        if slot is None:
-            unassigned = Finding(
-                "unknown",
-                "camera_role_unassigned",
-                f"requirements.cameras.{role}",
-                f"No camera slot is established for the {role} role",
-                remediation=(
-                    "Supply a camera_map entry for the role, or use a "
-                    "candidate whose layout identifies it."
-                ),
-                target=role,
-            )
-            if padding is False:
-                # The declared pi05 identity contradicts the expected pad
-                # layout, so the profile cannot establish roles.
-                unassigned = Finding(
-                    "unknown",
-                    "camera_role_layout_contradicted",
-                    f"requirements.cameras.{role}",
-                    (
-                        f"No camera slot is established for the {role} role; "
-                        "the declared pad layout contradicts the pi05 "
-                        "LIBERO camera layout"
-                    ),
-                    detail=(
-                        "Expected empty_cameras=1 and one pad slot "
-                        "observation.images.empty_camera_0 with shape "
-                        "[3, *image_resolution]."
-                    ),
-                    remediation=(
-                        "Repair the declared camera layout, or supply a "
-                        "camera_map for the role."
-                    ),
-                    target=role,
-                )
-            findings.append(unassigned)
-        else:
-            feature = cameras.get(slot)
-            if feature is None:
+    else:
+        role_slots = dict(camera_map) if isinstance(camera_map, Mapping) else None
+        if role_slots is None and profile_active:
+            role_slots = dict(_PI05_LIBERO_ROLES)
+        for role, resolution in (requirements["cameras"] or {}).items():
+            findings: list[Finding] = []
+            status: Status = "unknown"
+            if not description["features"]:
+                # No feature declarations at all: the candidate's cameras are
+                # unavailable evidence, not an evidenced mismatch.
                 findings.append(
                     Finding(
-                        "fail",
-                        "camera_slot_missing",
-                        f"requirements.cameras.{role}",
-                        f"Mapped camera slot {slot!r} is not declared by the candidate",
-                        remediation="Map the role to a camera the candidate declares.",
-                        target=slot,
-                    )
-                )
-                status = "fail"
-            elif (
-                profile_active
-                and role in _PI05_LIBERO_ROLES
-                and slot != _PI05_LIBERO_ROLES[role]
-            ):
-                findings.append(
-                    Finding(
-                        "fail",
-                        "camera_role_contradicts_layout",
+                        "unknown",
+                        "camera_declarations_unknown",
                         f"requirements.cameras.{role}",
                         (
-                            f"The mapped {role} slot {slot!r} contradicts the "
-                            "declared pi05 LIBERO layout"
-                        ),
-                        detail=(
-                            "The declared layout establishes "
-                            f"{_PI05_LIBERO_ROLES[role]!r} as the {role} view."
+                            f"The candidate declares no features, so no camera "
+                            f"slot can be established for the {role} role"
                         ),
                         remediation=(
-                            "Map the role to the declared view or inspect the mapping."
+                            "Use a candidate with feature declarations, or "
+                            "supply a map once declarations are available."
                         ),
-                        target=slot,
+                        target=role,
                     )
                 )
-                status = "fail"
+                benchmark.append(
+                    CheckResult(
+                        f"camera_role:{role}", f"Camera role {role}", status, findings
+                    )
+                )
+                continue
+            slot = (role_slots or {}).get(role)
+            if slot is None:
+                unassigned = Finding(
+                    "unknown",
+                    "camera_role_unassigned",
+                    f"requirements.cameras.{role}",
+                    f"No camera slot is established for the {role} role",
+                    remediation=(
+                        "Supply a camera_map entry for the role, or use a "
+                        "candidate whose layout identifies it."
+                    ),
+                    target=role,
+                )
+                if padding is False:
+                    # The declared pi05 identity contradicts the expected pad
+                    # layout, so the profile cannot establish roles.
+                    unassigned = Finding(
+                        "unknown",
+                        "camera_role_layout_contradicted",
+                        f"requirements.cameras.{role}",
+                        (
+                            f"No camera slot is established for the {role} role; "
+                            "the declared pad layout contradicts the pi05 "
+                            "LIBERO camera layout"
+                        ),
+                        detail=(
+                            "Expected empty_cameras=1 and one pad slot "
+                            "observation.images.empty_camera_0 with shape "
+                            "[3, *image_resolution]."
+                        ),
+                        remediation=(
+                            "Repair the declared camera layout, or supply a "
+                            "camera_map for the role."
+                        ),
+                        target=role,
+                    )
+                findings.append(unassigned)
             else:
-                shape = feature["shape"]
-                if len(shape) == 3 and shape[1:] == resolution:
-                    status = "pass"
-                elif len(shape) == 3:
+                feature = cameras.get(slot)
+                if feature is None:
                     findings.append(
                         Finding(
                             "fail",
-                            "camera_resolution_mismatch",
+                            "camera_slot_missing",
+                            f"requirements.cameras.{role}",
+                            f"Mapped camera slot {slot!r} is not declared by the candidate",
+                            remediation="Map the role to a camera the candidate declares.",
+                            target=slot,
+                        )
+                    )
+                    status = "fail"
+                elif (
+                    profile_active
+                    and role in _PI05_LIBERO_ROLES
+                    and slot != _PI05_LIBERO_ROLES[role]
+                ):
+                    findings.append(
+                        Finding(
+                            "fail",
+                            "camera_role_contradicts_layout",
                             f"requirements.cameras.{role}",
                             (
-                                f"Declared {role} resolution {shape[1:]} does "
-                                f"not match the required {resolution}"
+                                f"The mapped {role} slot {slot!r} contradicts the "
+                                "declared pi05 LIBERO layout"
+                            ),
+                            detail=(
+                                "The declared layout establishes "
+                                f"{_PI05_LIBERO_ROLES[role]!r} as the {role} view."
                             ),
                             remediation=(
-                                "Use a candidate trained at the required resolution."
+                                "Map the role to the declared view or inspect the mapping."
                             ),
                             target=slot,
                         )
                     )
                     status = "fail"
                 else:
-                    findings.append(
-                        Finding(
-                            "unknown",
-                            "camera_resolution_unknown",
-                            f"requirements.cameras.{role}",
-                            (
-                                f"Declared {role} shape {shape} does not "
-                                "establish a resolution"
-                            ),
-                            target=slot,
+                    shape = feature["shape"]
+                    if len(shape) == 3 and shape[1:] == resolution:
+                        status = "pass"
+                    elif len(shape) == 3:
+                        findings.append(
+                            Finding(
+                                "fail",
+                                "camera_resolution_mismatch",
+                                f"requirements.cameras.{role}",
+                                (
+                                    f"Declared {role} resolution {shape[1:]} does "
+                                    f"not match the required {resolution}"
+                                ),
+                                remediation=(
+                                    "Use a candidate trained at the required resolution."
+                                ),
+                                target=slot,
+                            )
                         )
-                    )
-        benchmark.append(
-            CheckResult(f"camera_role:{role}", f"Camera role {role}", status, findings)
-        )
+                        status = "fail"
+                    else:
+                        findings.append(
+                            Finding(
+                                "unknown",
+                                "camera_resolution_unknown",
+                                f"requirements.cameras.{role}",
+                                (
+                                    f"Declared {role} shape {shape} does "
+                                    "not establish a resolution"
+                                ),
+                                target=slot,
+                            )
+                        )
+            benchmark.append(
+                CheckResult(
+                    f"camera_role:{role}", f"Camera role {role}", status, findings
+                )
+            )
 
     # State and action widths.
-    for key, label, pool, name in (
-        ("state_width", "State width", inputs, "observation.state"),
-        ("action_width", "Action width", outputs, "action"),
-    ):
-        required = requirements[key]
-        if required is None:
-            continue
-        findings = []
-        status: Status = "unknown"
-        feature = pool.get(name)
-        if feature is not None and feature["shape"]:
-            width = feature["shape"][0]
-            if width == required:
-                status = "pass"
+    if contract_compat is not None:
+        state_match = next(
+            (
+                candidate
+                for candidate in contract_compat.reports[0].matches
+                if candidate.producer_key == "observation.state"
+            ),
+            None,
+        )
+        if state_match is None:
+            # A failed state binding is an established failure: surface the
+            # proprioception consumer that could not bind, not an unknown.
+            env_state = env_descriptor.outputs.get("observation.state")
+            failed_state = [
+                candidate
+                for candidate in contract_compat.reports[0].matches
+                if candidate.producer_key is None
+                and (stream := checkpoint_inputs.get(candidate.consumer_key))
+                is not None
+                and isinstance(stream, VectorStream)
+                and stream.role == getattr(env_state, "role", None)
+            ]
+            state_match = failed_state[0] if failed_state else None
+        action_match = next(
+            (
+                candidate
+                for candidate in contract_compat.reports[1].matches
+                if candidate.consumer_key == "action"
+            ),
+            None,
+        )
+        for key, label, match in (
+            ("state_width", "State width", state_match),
+            ("action_width", "Action width", action_match),
+        ):
+            if requirements[key] is None:
+                continue
+            benchmark.append(
+                _match_check(
+                    match,
+                    key,
+                    label,
+                    source=f"requirements.{key}",
+                    unbound_message=(
+                        f"Candidate does not declare a usable stream for the "
+                        f"suite's {label.lower()}"
+                    ),
+                    unbound_code="width_unknown",
+                )
+            )
+    else:
+        for key, label, pool, name in (
+            ("state_width", "State width", inputs, "observation.state"),
+            ("action_width", "Action width", outputs, "action"),
+        ):
+            required = requirements[key]
+            if required is None:
+                continue
+            findings = []
+            status: Status = "unknown"
+            feature = pool.get(name)
+            if feature is not None and feature["shape"]:
+                width = feature["shape"][0]
+                if width == required:
+                    status = "pass"
+                else:
+                    findings.append(
+                        Finding(
+                            "fail",
+                            "width_mismatch",
+                            f"requirements.{key}",
+                            f"Declared width {width} does not match the required {required}",
+                            remediation="Use a candidate matching the suite's widths.",
+                            target=name,
+                        )
+                    )
+                    status = "fail"
             else:
                 findings.append(
                     Finding(
-                        "fail",
-                        "width_mismatch",
+                        "unknown",
+                        "width_unknown",
                         f"requirements.{key}",
-                        f"Declared width {width} does not match the required {required}",
-                        remediation="Use a candidate matching the suite's widths.",
+                        f"Candidate does not declare a usable width for {name!r}",
+                        remediation="Use a candidate that declares the feature shape.",
                         target=name,
                     )
                 )
-                status = "fail"
-        else:
-            findings.append(
-                Finding(
-                    "unknown",
-                    "width_unknown",
-                    f"requirements.{key}",
-                    f"Candidate does not declare a usable width for {name!r}",
-                    remediation="Use a candidate that declares the feature shape.",
-                    target=name,
-                )
-            )
-        benchmark.append(CheckResult(key, label, status, findings))
+            benchmark.append(CheckResult(key, label, status, findings))
 
     # Action mode: declared evidence only, never inferred from shapes.
     required_mode = requirements["action_mode"]
-    declared_mode, mode_source = _declared_mode(description, checkpoint_action_mode)
-    if required_mode is not None:
-        findings = []
-        status: Status = "unknown"
-        if declared_mode is None:
-            findings.append(
-                Finding(
-                    "unknown",
-                    "action_mode_unknown",
-                    "requirements.action_mode",
-                    "Candidate action mode is not declared",
-                    remediation="Declare the mode or supply checkpoint_action_mode.",
-                )
+    if contract_compat is not None:
+        declared_mode = None
+        if action_match is not None and action_match.producer_key is not None:
+            action_stream = contract_ir.descriptor.outputs.get(
+                action_match.producer_key
             )
-        elif declared_mode != required_mode:
-            findings.append(
-                Finding(
-                    "fail",
-                    "action_mode_mismatch",
-                    mode_source,
+            declared_mode = action_stream.mode if action_stream is not None else None
+        if required_mode is not None:
+            if checkpoint_action_mode is not None and declared_mode is not None:
+                # The caller's override is checked against the declared
+                # mode; a contradiction fails loud instead of being ignored.
+                if checkpoint_action_mode != declared_mode:
+                    benchmark.append(
+                        CheckResult(
+                            "action_mode",
+                            "Action mode",
+                            "fail",
+                            (
+                                Finding(
+                                    "fail",
+                                    "action_mode_override_conflict",
+                                    "explicit:checkpoint_action_mode",
+                                    (
+                                        f"Supplied action mode "
+                                        f"{checkpoint_action_mode!r} contradicts the "
+                                        f"contract-declared {declared_mode!r}"
+                                    ),
+                                    target="action",
+                                ),
+                            ),
+                        )
+                    )
+                else:
+                    benchmark.append(
+                        CheckResult("action_mode", "Action mode", "pass", ())
+                    )
+            elif checkpoint_action_mode is not None:
+                # The override supplies the declaration the contract omits.
+                if checkpoint_action_mode != required_mode:
+                    benchmark.append(
+                        CheckResult(
+                            "action_mode",
+                            "Action mode",
+                            "fail",
+                            (
+                                Finding(
+                                    "fail",
+                                    "action_mode_mismatch",
+                                    "explicit:checkpoint_action_mode",
+                                    (
+                                        f"Supplied action mode "
+                                        f"{checkpoint_action_mode!r} does not match "
+                                        f"the required {required_mode!r}"
+                                    ),
+                                    target="action",
+                                ),
+                            ),
+                        )
+                    )
+                else:
+                    benchmark.append(
+                        CheckResult("action_mode", "Action mode", "pass", ())
+                    )
+            else:
+                benchmark.append(
+                    _match_check(
+                        action_match,
+                        "action_mode",
+                        "Action mode",
+                        source="requirements.action_mode",
+                        unbound_message="Candidate action mode is not established",
+                        unbound_code="action_mode_unknown",
+                    )
+                )
+        action_mode_checks = [
+            result for result in benchmark if result.check_id == "action_mode"
+        ]
+        if (
+            action_mode_checks
+            and action_mode_checks[-1].status == "pass"
+            and required_mode is not None
+        ):
+            mode = checkpoint_action_mode or declared_mode or required_mode
+            mode_source = (
+                "explicit:checkpoint_action_mode"
+                if checkpoint_action_mode is not None
+                else "contract:action"
+            )
+            policy.append(
+                CheckResult(
+                    "declared_action_mode",
+                    "Declared action mode",
+                    "pass",
                     (
-                        f"Declared action mode {declared_mode!r} does not "
-                        f"match the required {required_mode!r}"
+                        Finding(
+                            "pass",
+                            "action_mode_declared",
+                            mode_source,
+                            f"Candidate declares {mode!r} actions",
+                            target="action",
+                        ),
                     ),
-                    remediation=(
-                        "Use a candidate whose control convention matches the suite."
-                    ),
-                    target="action",
                 )
             )
-            status = "fail"
-        else:
-            status = "pass"
-        benchmark.append(CheckResult("action_mode", "Action mode", status, findings))
-    if declared_mode is not None:
-        policy.append(
-            CheckResult(
-                "declared_action_mode",
-                "Declared action mode",
-                "pass",
-                (
+    else:
+        declared_mode, mode_source = _declared_mode(description, checkpoint_action_mode)
+        if required_mode is not None:
+            findings = []
+            status: Status = "unknown"
+            if declared_mode is None:
+                findings.append(
                     Finding(
-                        "pass",
-                        "action_mode_declared",
+                        "unknown",
+                        "action_mode_unknown",
+                        "requirements.action_mode",
+                        "Candidate action mode is not declared",
+                        remediation="Declare the mode or supply checkpoint_action_mode.",
+                    )
+                )
+            elif declared_mode != required_mode:
+                findings.append(
+                    Finding(
+                        "fail",
+                        "action_mode_mismatch",
                         mode_source,
-                        f"Candidate declares {declared_mode!r} actions",
+                        (
+                            f"Declared action mode {declared_mode!r} does not "
+                            f"match the required {required_mode!r}"
+                        ),
+                        remediation=(
+                            "Use a candidate whose control convention matches the suite."
+                        ),
                         target="action",
+                    )
+                )
+                status = "fail"
+            else:
+                status = "pass"
+            benchmark.append(
+                CheckResult("action_mode", "Action mode", status, findings)
+            )
+        if declared_mode is not None:
+            policy.append(
+                CheckResult(
+                    "declared_action_mode",
+                    "Declared action mode",
+                    "pass",
+                    (
+                        Finding(
+                            "pass",
+                            "action_mode_declared",
+                            mode_source,
+                            f"Candidate declares {declared_mode!r} actions",
+                            target="action",
+                        ),
                     ),
-                ),
+                )
+            )
+
+    # Closed-loop coverage: the matcher reports binding failures the
+    # per-requirement checks above do not carry.
+    if contract_compat is not None:
+        benchmark.append(
+            CheckResult(
+                "closed_loop",
+                "Closed-loop stream coverage",
+                "pass",
+                contract_compat.findings,
             )
         )
 
