@@ -1,7 +1,7 @@
 """Export Hugging Face repository cards and OCI image annotations from metadata."""
 
 import re
-from collections.abc import Collection, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from pathlib import PureWindowsPath
 
 from ._evidence import EvidenceView, MissingModelCardReader, parse_card
@@ -143,6 +143,7 @@ def _render_repo_card(
     license: str | None = None,
     tags: Sequence[str] | None = None,
     offline: bool = False,
+    contract: Mapping[str, object] | None = None,
 ) -> str:
     try:
         import yaml
@@ -256,6 +257,14 @@ def _render_repo_card(
                 merged.append(clean)
         if merged:
             front_matter["tags"] = merged
+    # The confirmed physical_ai_contract overlay replaces any existing block;
+    # validation and minimization live with the caller (_curate).
+    if contract is not None:
+        if not isinstance(contract, Mapping):
+            raise TypeError(
+                "contract must be a mapping of physical_ai_contract fields."
+            )
+        front_matter["physical_ai_contract"] = dict(contract)
 
     dumped = yaml.safe_dump(
         front_matter,
