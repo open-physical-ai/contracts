@@ -1,0 +1,167 @@
+{
+ "uri": "hf://datasets/HuggingFaceVLA/libero@86958911c0f959db2bbbdb107eb3e17c5f9c798e",
+ "paths": [
+  ".gitattributes",
+  "README.md",
+  "meta/info.json",
+  "meta/stats.json",
+  "data/chunk-000/episode_000000.parquet",
+  "images/observation.images.image/frame_000000.jpg"
+ ],
+ "documents": {
+  "meta/info.json": {
+   "codebase_version": "v3.0",
+   "robot_type": "panda",
+   "total_episodes": 570,
+   "total_frames": 256706,
+   "total_tasks": 10,
+   "total_videos": 1140,
+   "total_chunks": 1,
+   "chunks_size": 1000,
+   "fps": 10.0,
+   "splits": {
+    "train": "0/570"
+   },
+   "data_path": "data/chunk-{{episode_chunk:03d}}/episode_{{episode_index:06d}}.parquet",
+   "features": {
+    "observation.images.image": {
+     "dtype": "image",
+     "shape": [
+      256,
+      256,
+      3
+     ],
+     "names": [
+      "height",
+      "width",
+      "channel"
+     ]
+    },
+    "observation.images.image2": {
+     "dtype": "image",
+     "shape": [
+      256,
+      256,
+      3
+     ],
+     "names": [
+      "height",
+      "width",
+      "channel"
+     ]
+    },
+    "observation.state": {
+     "dtype": "float32",
+     "shape": [
+      8
+     ],
+     "names": [
+      "state"
+     ]
+    },
+    "action": {
+     "dtype": "float32",
+     "shape": [
+      7
+     ],
+     "names": [
+      "actions"
+     ]
+    },
+    "episode_index": {
+     "dtype": "int64",
+     "shape": [
+      1
+     ],
+     "names": null
+    },
+    "frame_index": {
+     "dtype": "int64",
+     "shape": [
+      1
+     ],
+     "names": null
+    },
+    "index": {
+     "dtype": "int64",
+     "shape": [
+      1
+     ],
+     "names": null
+    },
+    "task_index": {
+     "dtype": "int64",
+     "shape": [
+      1
+     ],
+     "names": null
+    },
+    "timestamp": {
+     "dtype": "float32",
+     "shape": [
+      1
+     ],
+     "names": null
+    },
+    "next.done": {
+     "dtype": "bool",
+     "shape": [
+      1
+     ],
+     "names": null
+    }
+   }
+  },
+  "meta/stats.json": {
+   "observation.state": {
+    "count": [
+     256706
+    ],
+    "min": [
+     0.31,
+     -0.12,
+     0.36,
+     -3.14,
+     -1.57,
+     -1.57,
+     0.0,
+     0.0
+    ],
+    "max": [
+     0.52,
+     0.09,
+     0.43,
+     3.14,
+     1.57,
+     1.57,
+     0.04,
+     0.04
+    ]
+   },
+   "action": {
+    "count": [
+     256706
+    ],
+    "min": [
+     -0.07,
+     -0.07,
+     -0.07,
+     -0.5,
+     -0.5,
+     -0.5,
+     -1.0
+    ],
+    "max": [
+     0.07,
+     0.07,
+     0.07,
+     0.5,
+     0.5,
+     0.5,
+     1.0
+    ]
+   }
+  },
+  "README.md": "---\ntask_categories:\n- robotics\ntags:\n- LeRobot\nphysical_ai_contract:\n  schema_version: \"0.1.0\"\n  embodiment:\n    platform: franka_panda\n    variant: libero_panda\n    morphology: single_arm\n  streams:\n    observation.images.image:  {location: exterior, role: agentview}\n    observation.images.image2: {location: wrist}\n    observation.state:\n      role: proprioception\n      frame: base_link\n      axis_convention: ROS_FLU\n      mode: absolute\n      groups:\n        - {name: ee_position,    indices: [0, 3], quantity: ee_position,     unit: m}\n        - {name: ee_orientation, indices: [3, 6], quantity: ee_orientation,  unit: rad, orientation: axis_angle}\n        - {name: gripper,        indices: [6, 8], quantity: gripper_opening, unit: m}\n    action:\n      role: control_target\n      frame: base_link\n      axis_convention: ROS_FLU\n      mode: delta\n      groups:\n        - {name: ee_position,    indices: [0, 3], quantity: ee_position,     unit: m}\n        - {name: ee_orientation, indices: [3, 6], quantity: ee_orientation,  unit: rad, orientation: axis_angle}\n        - {name: gripper,        indices: [6, 7], quantity: gripper_opening, unit: normalized, mode: absolute, gripper: binary_neg1_pos1_open_low}\n  constraints:\n    - {kind: relative_to, target: action.ee_position, reference: observation.state.ee_position}\n---\n"
+ }
+}
