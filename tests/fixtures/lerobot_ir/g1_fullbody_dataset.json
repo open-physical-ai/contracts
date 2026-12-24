@@ -1,0 +1,188 @@
+{
+ "uri": "hf://datasets/nvidia/PhysicalAI-Robotics-GR00T-Teleop-G1@5566778800000000000000000000000000000000",
+ "paths": [
+  ".gitattributes",
+  "README.md",
+  "meta/info.json",
+  "data/chunk-000/episode_000000.parquet"
+ ],
+ "documents": {
+  "meta/info.json": {
+   "codebase_version": "v3.0",
+   "robot_type": "Unitree_G1",
+   "total_episodes": 12,
+   "total_frames": 3600,
+   "total_tasks": 1,
+   "total_videos": 24,
+   "total_chunks": 1,
+   "chunks_size": 1000,
+   "fps": 30.0,
+   "splits": {
+    "train": "0/12"
+   },
+   "features": {
+    "observation.images.cam_head": {
+     "dtype": "video",
+     "shape": [
+      480,
+      640,
+      3
+     ],
+     "names": [
+      "height",
+      "width",
+      "channel"
+     ],
+     "video_info": {
+      "video": {
+       "video_path": "videos/chunk-000/episode_000000.mp4",
+       "is_depth_map": false
+      }
+     }
+    },
+    "observation.state": {
+     "dtype": "float32",
+     "shape": [
+      43
+     ],
+     "names": [
+      [
+       "left_shoulder_pitch",
+       "left_shoulder_roll",
+       "left_shoulder_yaw",
+       "left_elbow_pitch",
+       "left_wrist_roll",
+       "left_wrist_pitch",
+       "left_wrist_yaw",
+       "right_shoulder_pitch",
+       "right_shoulder_roll",
+       "right_shoulder_yaw",
+       "right_elbow_pitch",
+       "right_wrist_roll",
+       "right_wrist_pitch",
+       "right_wrist_yaw",
+       "left_hand_thumb_0",
+       "left_hand_thumb_1",
+       "left_hand_thumb_2",
+       "left_hand_middle_0",
+       "left_hand_middle_1",
+       "left_hand_index_0",
+       "left_hand_index_1",
+       "right_hand_thumb_0",
+       "right_hand_thumb_1",
+       "right_hand_thumb_2",
+       "right_hand_index_0",
+       "right_hand_index_1",
+       "right_hand_middle_0",
+       "right_hand_middle_1",
+       "left_hip_pitch",
+       "left_hip_roll",
+       "left_hip_yaw",
+       "left_knee_pitch",
+       "left_ankle_pitch",
+       "left_ankle_roll",
+       "right_hip_pitch",
+       "right_hip_roll",
+       "right_hip_yaw",
+       "right_knee_pitch",
+       "right_ankle_pitch",
+       "right_ankle_roll",
+       "waist_yaw",
+       "waist_roll",
+       "waist_pitch"
+      ]
+     ]
+    },
+    "action": {
+     "dtype": "float32",
+     "shape": [
+      43
+     ],
+     "names": [
+      [
+       "left_shoulder_pitch",
+       "left_shoulder_roll",
+       "left_shoulder_yaw",
+       "left_elbow_pitch",
+       "left_wrist_roll",
+       "left_wrist_pitch",
+       "left_wrist_yaw",
+       "right_shoulder_pitch",
+       "right_shoulder_roll",
+       "right_shoulder_yaw",
+       "right_elbow_pitch",
+       "right_wrist_roll",
+       "right_wrist_pitch",
+       "right_wrist_yaw",
+       "left_hand_thumb_0",
+       "left_hand_thumb_1",
+       "left_hand_thumb_2",
+       "left_hand_middle_0",
+       "left_hand_middle_1",
+       "left_hand_index_0",
+       "left_hand_index_1",
+       "right_hand_thumb_0",
+       "right_hand_thumb_1",
+       "right_hand_thumb_2",
+       "right_hand_index_0",
+       "right_hand_index_1",
+       "right_hand_middle_0",
+       "right_hand_middle_1",
+       "left_hip_pitch",
+       "left_hip_roll",
+       "left_hip_yaw",
+       "left_knee_pitch",
+       "left_ankle_pitch",
+       "left_ankle_roll",
+       "right_hip_pitch",
+       "right_hip_roll",
+       "right_hip_yaw",
+       "right_knee_pitch",
+       "right_ankle_pitch",
+       "right_ankle_roll",
+       "waist_yaw",
+       "waist_roll",
+       "waist_pitch"
+      ]
+     ]
+    },
+    "episode_index": {
+     "dtype": "int64",
+     "shape": [
+      1
+     ],
+     "names": null
+    },
+    "frame_index": {
+     "dtype": "int64",
+     "shape": [
+      1
+     ],
+     "names": null
+    },
+    "index": {
+     "dtype": "int64",
+     "shape": [
+      1
+     ],
+     "names": null
+    },
+    "task_index": {
+     "dtype": "int64",
+     "shape": [
+      1
+     ],
+     "names": null
+    },
+    "timestamp": {
+     "dtype": "float32",
+     "shape": [
+      1
+     ],
+     "names": null
+    }
+   }
+  },
+  "README.md": "---\ntask_categories:\n- robotics\ntags:\n- LeRobot\nphysical_ai_contract:\n  schema_version: \"0.1.0\"\n  embodiment:\n    platform: unitree_g1\n    variant: g1_43dof_full_body\n    morphology: humanoid_wbc\n    symbol_namespace: urdf_snake_case\n  streams:\n    observation.state:\n      role: proprioception\n      quantity: joint_position\n      unit: rad\n      mode: absolute\n      groups:\n        - {name: left_arm,   location: arm,  side: left,  indices: [0, 7]}\n        - {name: right_arm,  location: arm,  side: right, indices: [7, 14]}\n        - {name: left_hand,  location: hand, side: left,  indices: [14, 21]}\n        - {name: right_hand, location: hand, side: right, indices: [21, 28]}\n        - {name: left_leg,   location: leg,  side: left,  indices: [28, 34]}\n        - {name: right_leg,  location: leg,  side: right, indices: [34, 40]}\n        - {name: waist,      location: waist,             indices: [40, 43]}\n    action:\n      role: control_target\n      quantity: joint_position\n      unit: rad\n      mode: absolute\n      groups:\n        - {name: left_arm,   location: arm,  side: left,  indices: [0, 7]}\n        - {name: right_arm,  location: arm,  side: right, indices: [7, 14]}\n        - {name: left_hand,  location: hand, side: left,  indices: [14, 21]}\n        - {name: right_hand, location: hand, side: right, indices: [21, 28]}\n        - {name: left_leg,   location: leg,  side: left,  indices: [28, 34]}\n        - {name: right_leg,  location: leg,  side: right, indices: [34, 40]}\n        - {name: waist,      location: waist,             indices: [40, 43]}\n---\n"
+ }
+}

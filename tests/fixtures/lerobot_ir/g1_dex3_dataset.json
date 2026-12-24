@@ -1,0 +1,332 @@
+{
+ "uri": "hf://datasets/unitreerobotics/G1_Dex3_PickApple_Dataset@1a2b3c4d00000000000000000000000000000000",
+ "paths": [
+  ".gitattributes",
+  "README.md",
+  "meta/info.json",
+  "meta/stats.json",
+  "data/chunk-000/episode_000000.parquet",
+  "videos/chunk-000/observation.images.cam_left_high/episode_000000.mp4"
+ ],
+ "documents": {
+  "meta/info.json": {
+   "codebase_version": "v3.0",
+   "robot_type": "Unitree_G1_Dex3",
+   "total_episodes": 40,
+   "total_frames": 12000,
+   "total_tasks": 1,
+   "total_videos": 80,
+   "total_chunks": 1,
+   "chunks_size": 1000,
+   "fps": 30.0,
+   "splits": {
+    "train": "0/40"
+   },
+   "data_path": "data/chunk-{episode_chunk:03d}/episode_{episode_index:06d}.parquet",
+   "features": {
+    "observation.images.cam_left_high": {
+     "dtype": "video",
+     "shape": [
+      480,
+      640,
+      3
+     ],
+     "names": [
+      "height",
+      "width",
+      "channel"
+     ],
+     "info": {
+      "video": {
+       "video_path": "videos/chunk-000/episode_000000.mp4",
+       "is_depth_map": false
+      }
+     }
+    },
+    "observation.images.cam_right_high": {
+     "dtype": "video",
+     "shape": [
+      480,
+      640,
+      3
+     ],
+     "names": [
+      "height",
+      "width",
+      "channel"
+     ],
+     "info": {
+      "video": {
+       "video_path": "videos/chunk-000/episode_000000.mp4",
+       "is_depth_map": false
+      }
+     }
+    },
+    "observation.images.cam_left_depth": {
+     "dtype": "video",
+     "shape": [
+      480,
+      640,
+      1
+     ],
+     "names": [
+      "height",
+      "width",
+      "channel"
+     ],
+     "info": {
+      "video": {
+       "video_path": "videos/chunk-000/episode_000000.mp4",
+       "is_depth_map": true,
+       "depth_unit": "mm"
+      }
+     }
+    },
+    "observation.state": {
+     "dtype": "float32",
+     "shape": [
+      28
+     ],
+     "names": [
+      [
+       "kLeftShoulderPitch",
+       "kLeftShoulderRoll",
+       "kLeftShoulderYaw",
+       "kLeftElbowPitch",
+       "kLeftWristRoll",
+       "kLeftWristPitch",
+       "kLeftWristYaw",
+       "kRightShoulderPitch",
+       "kRightShoulderRoll",
+       "kRightShoulderYaw",
+       "kRightElbowPitch",
+       "kRightWristRoll",
+       "kRightWristPitch",
+       "kRightWristYaw",
+       "kLeftHandThumb0",
+       "kLeftHandThumb1",
+       "kLeftHandThumb2",
+       "kLeftHandMiddle0",
+       "kLeftHandMiddle1",
+       "kLeftHandIndex0",
+       "kLeftHandIndex1",
+       "kRightHandThumb0",
+       "kRightHandThumb1",
+       "kRightHandThumb2",
+       "kRightHandIndex0",
+       "kRightHandIndex1",
+       "kRightHandMiddle0",
+       "kRightHandMiddle1"
+      ]
+     ]
+    },
+    "action": {
+     "dtype": "float32",
+     "shape": [
+      28
+     ],
+     "names": [
+      [
+       "kLeftShoulderPitch",
+       "kLeftShoulderRoll",
+       "kLeftShoulderYaw",
+       "kLeftElbowPitch",
+       "kLeftWristRoll",
+       "kLeftWristPitch",
+       "kLeftWristYaw",
+       "kRightShoulderPitch",
+       "kRightShoulderRoll",
+       "kRightShoulderYaw",
+       "kRightElbowPitch",
+       "kRightWristRoll",
+       "kRightWristPitch",
+       "kRightWristYaw",
+       "kLeftHandThumb0",
+       "kLeftHandThumb1",
+       "kLeftHandThumb2",
+       "kLeftHandMiddle0",
+       "kLeftHandMiddle1",
+       "kLeftHandIndex0",
+       "kLeftHandIndex1",
+       "kRightHandThumb0",
+       "kRightHandThumb1",
+       "kRightHandThumb2",
+       "kRightHandIndex0",
+       "kRightHandIndex1",
+       "kRightHandMiddle0",
+       "kRightHandMiddle1"
+      ]
+     ]
+    },
+    "episode_index": {
+     "dtype": "int64",
+     "shape": [
+      1
+     ],
+     "names": null
+    },
+    "frame_index": {
+     "dtype": "int64",
+     "shape": [
+      1
+     ],
+     "names": null
+    },
+    "index": {
+     "dtype": "int64",
+     "shape": [
+      1
+     ],
+     "names": null
+    },
+    "task_index": {
+     "dtype": "int64",
+     "shape": [
+      1
+     ],
+     "names": null
+    },
+    "timestamp": {
+     "dtype": "float32",
+     "shape": [
+      1
+     ],
+     "names": null
+    }
+   }
+  },
+  "meta/stats.json": {
+   "observation.state": {
+    "count": [
+     12000
+    ],
+    "min": [
+     -3.14,
+     -3.14,
+     -3.14,
+     -3.14,
+     -3.14,
+     -3.14,
+     -3.14,
+     -3.14,
+     -3.14,
+     -3.14,
+     -3.14,
+     -3.14,
+     -3.14,
+     -3.14,
+     -3.14,
+     -3.14,
+     -3.14,
+     -3.14,
+     -3.14,
+     -3.14,
+     -3.14,
+     -3.14,
+     -3.14,
+     -3.14,
+     -3.14,
+     -3.14,
+     -3.14,
+     -3.14
+    ],
+    "max": [
+     3.14,
+     3.14,
+     3.14,
+     3.14,
+     3.14,
+     3.14,
+     3.14,
+     3.14,
+     3.14,
+     3.14,
+     3.14,
+     3.14,
+     3.14,
+     3.14,
+     3.14,
+     3.14,
+     3.14,
+     3.14,
+     3.14,
+     3.14,
+     3.14,
+     3.14,
+     3.14,
+     3.14,
+     3.14,
+     3.14,
+     3.14,
+     3.14
+    ]
+   },
+   "action": {
+    "count": [
+     12000
+    ],
+    "min": [
+     -3.14,
+     -3.14,
+     -3.14,
+     -3.14,
+     -3.14,
+     -3.14,
+     -3.14,
+     -3.14,
+     -3.14,
+     -3.14,
+     -3.14,
+     -3.14,
+     -3.14,
+     -3.14,
+     -3.14,
+     -3.14,
+     -3.14,
+     -3.14,
+     -3.14,
+     -3.14,
+     -3.14,
+     -3.14,
+     -3.14,
+     -3.14,
+     -3.14,
+     -3.14,
+     -3.14,
+     -3.14
+    ],
+    "max": [
+     3.14,
+     3.14,
+     3.14,
+     3.14,
+     3.14,
+     3.14,
+     3.14,
+     3.14,
+     3.14,
+     3.14,
+     3.14,
+     3.14,
+     3.14,
+     3.14,
+     3.14,
+     3.14,
+     3.14,
+     3.14,
+     3.14,
+     3.14,
+     3.14,
+     3.14,
+     3.14,
+     3.14,
+     3.14,
+     3.14,
+     3.14,
+     3.14
+    ]
+   }
+  },
+  "README.md": "---\ntask_categories:\n- robotics\ntags:\n- LeRobot\nphysical_ai_contract:\n  schema_version: \"0.1.0\"\n  embodiment:\n    platform: unitree_g1\n    variant: g1_29dof_dex3_upper_body\n    morphology: humanoid_wbc\n    symbol_namespace: unitree_sdk_camel\n  streams:\n    observation.images.cam_left_high:  {location: head, side: left,  role: ego, group_id: head_stereo, group_role: stereo_left}\n    observation.images.cam_right_high: {location: head, side: right, role: ego, group_id: head_stereo, group_role: stereo_right}\n    observation.state:\n      role: proprioception\n      quantity: joint_position\n      unit: rad\n      mode: absolute\n      groups:\n        - {name: left_arm,   location: arm,  side: left,  indices: [0, 7]}\n        - {name: right_arm,  location: arm,  side: right, indices: [7, 14]}\n        - {name: left_hand,  location: hand, side: left,  indices: [14, 21]}\n        - {name: right_hand, location: hand, side: right, indices: [21, 28]}\n    action:\n      role: control_target\n      quantity: joint_position\n      unit: rad\n      mode: absolute\n      groups:\n        - {name: left_arm,   location: arm,  side: left,  indices: [0, 7]}\n        - {name: right_arm,  location: arm,  side: right, indices: [7, 14]}\n        - {name: left_hand,  location: hand, side: left,  indices: [14, 21]}\n        - {name: right_hand, location: hand, side: right, indices: [21, 28]}\n  constraints:\n    - {kind: sensor_group, group_id: head_stereo, streams: [observation.images.cam_left_high, observation.images.cam_right_high]}\n---\n"
+ }
+}
