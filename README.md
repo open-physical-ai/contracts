@@ -32,10 +32,10 @@ downstream tools.
 ## Using `paitool`
 
 Use [uv](https://docs.astral.sh/uv/getting-started/installation/) to install
-`paitool` with Hugging Face support from the [v0.0.1 GitHub release](https://github.com/open-physical-ai/contracts/releases/tag/v0.0.1).
+`paitool` with Hugging Face support from the [v0.0.2 GitHub release](https://github.com/open-physical-ai/contracts/releases/tag/v0.0.2).
 
 ```sh
-WHEEL=https://github.com/open-physical-ai/contracts/releases/download/v0.0.1/physical_ai_contracts-0.0.1-py3-none-any.whl
+WHEEL=https://github.com/open-physical-ai/contracts/releases/download/v0.0.2/physical_ai_contracts-0.0.2-py3-none-any.whl
 
 uv tool install "physical-ai-contracts[hf] @ $WHEEL"
 ```
