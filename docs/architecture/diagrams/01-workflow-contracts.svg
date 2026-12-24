@@ -1,0 +1,181 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 560" font-family="'Helvetica Neue', Arial, sans-serif">
+  <defs>
+    <marker id="arrow" markerWidth="8" markerHeight="6" refX="7.2" refY="3" orient="auto">
+      <polygon points="0 0, 8 3, 0 6" fill="#5a6a7a"/>
+    </marker>
+    <marker id="arrow-contract" markerWidth="8" markerHeight="6" refX="7.2" refY="3" orient="auto">
+      <polygon points="0 0, 8 3, 0 6" fill="#c0392b"/>
+    </marker>
+    <marker id="arrow-loop" markerWidth="8" markerHeight="6" refX="7.2" refY="3" orient="auto">
+      <polygon points="0 0, 8 3, 0 6" fill="#2267a0"/>
+    </marker>
+    <linearGradient id="artifact-grad" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#f4f7fa"/>
+      <stop offset="100%" stop-color="#e3eaf2"/>
+    </linearGradient>
+    <linearGradient id="process-grad" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#ffffff"/>
+      <stop offset="100%" stop-color="#f7f9fb"/>
+    </linearGradient>
+    <linearGradient id="serving-grad" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#edf5fc"/>
+      <stop offset="100%" stop-color="#dceaf7"/>
+    </linearGradient>
+  </defs>
+
+  <style><![CDATA[
+    .title { font-size: 20px; font-weight: 700; fill: #2c3e50; }
+    .subtitle { font-size: 12px; fill: #637381; }
+    .box-title { font-size: 14px; font-weight: 700; fill: #2c3e50; }
+    .box-sub { font-size: 11px; fill: #5a6a7a; }
+    .pill-text { font-size: 10.5px; font-weight: 700; fill: #ffffff; }
+    .desc-badge { font-size: 10.5px; font-weight: 600; fill: #2267a0; }
+    .contract-title { font-size: 11px; font-weight: 700; fill: #c0392b; }
+    .contract-text { font-size: 10px; fill: #7f2a22; }
+    .arrow-label { font-size: 10.5px; font-weight: 600; fill: #4a5a6a; }
+    .loop-label { font-size: 10.5px; font-weight: 600; fill: #2267a0; }
+  ]]></style>
+
+  <!-- Canvas background -->
+  <rect width="1200" height="560" fill="#ffffff"/>
+
+  <!-- Header -->
+  <text x="36" y="38" class="title">Physical AI Workflow Boundaries and Semantic Contracts</text>
+  <text x="36" y="58" class="subtitle">Native artifacts cross community boundaries; four top-level descriptors make each handoff checkable before loading weights or launching jobs.</text>
+
+  <!-- ========================================================= -->
+  <!-- ROW 1: Main Pipeline Boxes                                -->
+  <!-- ========================================================= -->
+
+  <!-- 1. Dataset Artifact -->
+  <rect x="36" y="118" width="195" height="145" rx="10" fill="url(#artifact-grad)" stroke="#7a8fa6" stroke-width="1.6"/>
+  <text x="133" y="144" text-anchor="middle" class="box-title">Dataset</text>
+  <text x="133" y="162" text-anchor="middle" class="box-sub">LeRobot v3, RLDS, MCAP</text>
+  <line x1="52" y1="174" x2="215" y2="174" stroke="#c2cedb" stroke-width="1"/>
+  <text x="52" y="193" class="box-sub">Directionless streams:</text>
+  <text x="52" y="209" class="box-sub">&#8226; Cameras, depth, state, actions</text>
+  <text x="52" y="225" class="box-sub">&#8226; Empirical stats &amp; fps</text>
+  <rect x="48" y="235" width="171" height="20" rx="4" fill="#e6f0fa" stroke="#9bc0e0" stroke-width="1"/>
+  <text x="133" y="249" text-anchor="middle" class="desc-badge">DatasetDescriptor</text>
+
+  <!-- 2. Fine-Tuning / Curation Process -->
+  <rect x="290" y="132" width="150" height="118" rx="10" fill="url(#process-grad)" stroke="#8fa0b2" stroke-width="1.5" stroke-dasharray="5,3"/>
+  <text x="365" y="160" text-anchor="middle" class="box-title">Training /</text>
+  <text x="365" y="177" text-anchor="middle" class="box-title">Fine-Tuning</text>
+  <line x1="306" y1="188" x2="424" y2="188" stroke="#d5dde6" stroke-width="1"/>
+  <text x="365" y="207" text-anchor="middle" class="box-sub">lerobot-train, OpenPI,</text>
+  <text x="365" y="223" text-anchor="middle" class="box-sub">GR00T, Isaac Lab</text>
+  <text x="365" y="239" text-anchor="middle" class="box-sub">Binds stream subset</text>
+
+  <!-- 3. Model / Checkpoint Artifact -->
+  <rect x="498" y="118" width="205" height="145" rx="10" fill="url(#artifact-grad)" stroke="#7a8fa6" stroke-width="1.6"/>
+  <text x="600" y="144" text-anchor="middle" class="box-title">Model / Checkpoint</text>
+  <text x="600" y="162" text-anchor="middle" class="box-sub">HF repo, ModelCar, ONNX</text>
+  <line x1="514" y1="174" x2="687" y2="174" stroke="#c2cedb" stroke-width="1"/>
+  <text x="514" y="193" class="box-sub">&#8226; Inputs &amp; outputs (chunks)</text>
+  <text x="514" y="209" class="box-sub">&#8226; Processors &amp; norm stats</text>
+  <text x="514" y="225" class="box-sub">&#8226; Load deps &amp; lineage</text>
+  <rect x="510" y="235" width="181" height="20" rx="4" fill="#e6f0fa" stroke="#9bc0e0" stroke-width="1"/>
+  <text x="600" y="249" text-anchor="middle" class="desc-badge">ModelDescriptor</text>
+
+  <!-- 4. Serving System (Runtime + Model) -->
+  <rect x="762" y="110" width="190" height="162" rx="10" fill="url(#serving-grad)" stroke="#2267a0" stroke-width="1.8"/>
+  <text x="857" y="135" text-anchor="middle" class="box-title">Serving System</text>
+  <text x="857" y="152" text-anchor="middle" class="box-sub">vLLM-Omni, SGLang, Zenoh</text>
+  <rect x="778" y="162" width="158" height="44" rx="6" fill="#ffffff" stroke="#8eb4d6" stroke-width="1.1"/>
+  <text x="857" y="180" text-anchor="middle" class="box-sub" font-weight="700">Runtime + Loaded Model</text>
+  <text x="857" y="196" text-anchor="middle" class="box-sub">Pre/post-processing &amp; protocol</text>
+  <text x="857" y="224" text-anchor="middle" class="box-sub">Client-facing external I/O</text>
+  <rect x="774" y="236" width="166" height="22" rx="4" fill="#ffffff" stroke="#2267a0" stroke-width="1.1"/>
+  <text x="857" y="251" text-anchor="middle" class="desc-badge">ServingDescriptor</text>
+
+  <!-- 5. Environment / Robot / Benchmark -->
+  <rect x="1006" y="118" width="158" height="145" rx="10" fill="url(#artifact-grad)" stroke="#7a8fa6" stroke-width="1.6"/>
+  <text x="1085" y="144" text-anchor="middle" class="box-title">Environment /</text>
+  <text x="1085" y="162" text-anchor="middle" class="box-title">Robot / Eval</text>
+  <line x1="1020" y1="174" x2="1150" y2="174" stroke="#c2cedb" stroke-width="1"/>
+  <text x="1020" y="193" class="box-sub">&#8226; EvalHub / LIBERO</text>
+  <text x="1020" y="209" class="box-sub">&#8226; Sim or ROS 2 robot</text>
+  <text x="1020" y="225" class="box-sub">&#8226; Closed-loop control</text>
+  <rect x="1016" y="235" width="138" height="20" rx="4" fill="#e6f0fa" stroke="#9bc0e0" stroke-width="1"/>
+  <text x="1085" y="249" text-anchor="middle" class="desc-badge">EnvironmentDescriptor</text>
+
+  <!-- ========================================================= -->
+  <!-- Arrows between pipeline stages                            -->
+  <!-- ========================================================= -->
+
+  <!-- Dataset -> Training -->
+  <line x1="231" y1="191" x2="288" y2="191" stroke="#c0392b" stroke-width="2.2" marker-end="url(#arrow-contract)"/>
+
+  <!-- Training -> Checkpoint -->
+  <line x1="440" y1="191" x2="496" y2="191" stroke="#5a6a7a" stroke-width="2" marker-end="url(#arrow)"/>
+  <text x="468" y="182" text-anchor="middle" class="arrow-label">exports</text>
+
+  <!-- Checkpoint -> Serving -->
+  <line x1="703" y1="191" x2="760" y2="191" stroke="#c0392b" stroke-width="2.2" marker-end="url(#arrow-contract)"/>
+
+  <!-- Closed loop between Serving and Environment -->
+  <!-- Actions: Serving -> Environment -->
+  <path d="M 952 162 L 1004 162" stroke="#c0392b" stroke-width="2.2" fill="none" marker-end="url(#arrow-contract)"/>
+  <text x="979" y="153" text-anchor="middle" class="contract-title">cmd</text>
+  <!-- Observations: Environment -> Serving -->
+  <path d="M 1006 218 L 954 218" stroke="#2267a0" stroke-width="2.2" fill="none" marker-end="url(#arrow-loop)"/>
+
+  <!-- Base model feed into fine-tuning (dashed feedback from Checkpoint top) -->
+  <path d="M 600 118 L 600 90 L 365 90 L 365 130" stroke="#5a6a7a" stroke-width="1.4" stroke-dasharray="5,3" fill="none" marker-end="url(#arrow)"/>
+  <text x="482" y="83" text-anchor="middle" class="arrow-label">base checkpoint (fine-tuning / adaptation)</text>
+
+  <!-- ========================================================= -->
+  <!-- Contract Boundary Callouts (C1, C2, C3)                   -->
+  <!-- ========================================================= -->
+
+  <!-- Vertical dashed contract boundary lines -->
+  <line x1="260" y1="202" x2="260" y2="318" stroke="#c0392b" stroke-width="1.5" stroke-dasharray="4,3"/>
+  <circle cx="260" cy="191" r="11" fill="#c0392b"/>
+  <text x="260" y="195" text-anchor="middle" class="pill-text">C1</text>
+
+  <line x1="732" y1="202" x2="732" y2="318" stroke="#c0392b" stroke-width="1.5" stroke-dasharray="4,3"/>
+  <circle cx="732" cy="191" r="11" fill="#c0392b"/>
+  <text x="732" y="195" text-anchor="middle" class="pill-text">C2</text>
+
+  <line x1="979" y1="202" x2="979" y2="318" stroke="#c0392b" stroke-width="1.5" stroke-dasharray="4,3"/>
+  <circle cx="979" cy="190" r="11" fill="#c0392b"/>
+  <text x="979" y="194" text-anchor="middle" class="pill-text">C3</text>
+  <!-- White badge behind obs so dashed line never crosses text -->
+  <rect x="965" y="223" width="28" height="15" rx="3" fill="#ffffff"/>
+  <text x="979" y="234" text-anchor="middle" class="loop-label">obs</text>
+
+  <!-- C1 Box -->
+  <rect x="36" y="318" width="335" height="122" rx="8" fill="#fdf3f2" stroke="#e2a8a1" stroke-width="1.3"/>
+  <text x="52" y="340" class="contract-title">C1: Dataset &#8596; Base Model &amp; Trainer Contract</text>
+  <text x="52" y="360" class="contract-text">&#8226; Match camera roles, laterality (left/right), and layouts</text>
+  <text x="52" y="377" class="contract-text">&#8226; Verify action mode (delta vs. absolute), units, and frames</text>
+  <text x="52" y="394" class="contract-text">&#8226; Check vector widths, ChannelGroup slices, and stats</text>
+  <text x="52" y="411" class="contract-text">&#8226; Check training-history consistency and revision pins</text>
+  <text x="52" y="428" class="contract-text" font-weight="700">Prevents: wrong camera maps, silent semantic drift</text>
+
+  <!-- C2 Box -->
+  <rect x="432" y="318" width="335" height="122" rx="8" fill="#fdf3f2" stroke="#e2a8a1" stroke-width="1.3"/>
+  <text x="448" y="340" class="contract-title">C2: Checkpoint &#8596; Serving Runtime Contract</text>
+  <text x="448" y="360" class="contract-text">&#8226; Verify processor assets and referenced stats sidecars</text>
+  <text x="448" y="377" class="contract-text">&#8226; Catch silent identity-normalization fallbacks pre-load</text>
+  <text x="448" y="394" class="contract-text">&#8226; Surface load dependencies (tokenizer, PEFT base)</text>
+  <text x="448" y="411" class="contract-text">&#8226; Match precision, static shapes, and realized load report</text>
+  <text x="448" y="428" class="contract-text" font-weight="700">Prevents: 0/20 rollouts from missing normalization stats</text>
+
+  <!-- C3 Box -->
+  <rect x="828" y="318" width="336" height="122" rx="8" fill="#fdf3f2" stroke="#e2a8a1" stroke-width="1.3"/>
+  <text x="844" y="340" class="contract-title">C3: Serving System &#8596; Robot / Eval Contract</text>
+  <text x="844" y="360" class="contract-text">&#8226; Auto-wire camera roles and stereo / RGB-D groups</text>
+  <text x="844" y="377" class="contract-text">&#8226; Verify coordinate frames (+Y up/down), units, polarity</text>
+  <text x="844" y="394" class="contract-text">&#8226; Check action chunk horizon, cadence, and session reset</text>
+  <text x="844" y="411" class="contract-text">&#8226; Flag model-dependent bridges (extrinsics, IK) loudly</text>
+  <text x="844" y="428" class="contract-text" font-weight="700">Enables: zero-touch evaluation and safe deployment gating</text>
+
+  <!-- ========================================================= -->
+  <!-- Shared Semantic IR Footer Bar                             -->
+  <!-- ========================================================= -->
+  <rect x="36" y="470" width="1128" height="62" rx="8" fill="#f0f5f9" stroke="#9db5cc" stroke-width="1.3"/>
+  <text x="600" y="494" text-anchor="middle" class="box-title" font-size="13">Shared Semantic Information Model (specs/semantic-model.md)</text>
+  <text x="600" y="515" text-anchor="middle" class="box-sub">Native formats (LeRobot, OpenPI, GR00T/LEAPP, HF cards, OCI ModelCar, serving discovery) project into one format-independent IR for preflight checks.</text>
+</svg>

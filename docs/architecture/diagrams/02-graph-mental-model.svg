@@ -1,0 +1,187 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 590" font-family="'Helvetica Neue', Arial, sans-serif">
+  <defs>
+    <marker id="arrow" markerWidth="8" markerHeight="6" refX="7.2" refY="3" orient="auto">
+      <polygon points="0 0, 8 3, 0 6" fill="#5a6a7a"/>
+    </marker>
+    <marker id="arrow-green" markerWidth="8" markerHeight="6" refX="7.2" refY="3" orient="auto">
+      <polygon points="0 0, 8 3, 0 6" fill="#27ae60"/>
+    </marker>
+    <marker id="arrow-amber" markerWidth="8" markerHeight="6" refX="7.2" refY="3" orient="auto">
+      <polygon points="0 0, 8 3, 0 6" fill="#d35400"/>
+    </marker>
+    <marker id="arrow-backprop" markerWidth="8" markerHeight="6" refX="7.2" refY="3" orient="auto">
+      <polygon points="0 0, 8 3, 0 6" fill="#6c5ce7"/>
+    </marker>
+    <linearGradient id="node-grad" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#f7f9fc"/>
+      <stop offset="100%" stop-color="#e9eff6"/>
+    </linearGradient>
+    <linearGradient id="comp-grad" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#eef5fc"/>
+      <stop offset="100%" stop-color="#ddeaf7"/>
+    </linearGradient>
+  </defs>
+
+  <style><![CDATA[
+    .title { font-size: 20px; font-weight: 700; fill: #2c3e50; }
+    .subtitle { font-size: 12px; fill: #637381; }
+    .node-header { font-size: 13.5px; font-weight: 700; fill: #ffffff; }
+    .node-title { font-size: 13px; font-weight: 700; fill: #2c3e50; }
+    .node-sub { font-size: 10.5px; fill: #5a6a7a; }
+    .socket-label { font-size: 10.5px; fill: #2c3e50; font-weight: 600; }
+    .socket-meta { font-size: 9.5px; fill: #637381; }
+    .link-green { font-size: 10px; font-weight: 700; fill: #21884b; }
+    .link-amber { font-size: 10px; font-weight: 700; fill: #c05600; }
+    .link-purple { font-size: 10.5px; font-weight: 700; fill: #5a4ad1; }
+    .constraint-title { font-size: 10.5px; font-weight: 700; fill: #7d5d08; }
+    .constraint-meta { font-size: 9.5px; fill: #7d5d08; }
+    .adapter-title { font-size: 12px; font-weight: 700; fill: #a84300; }
+    .adapter-meta { font-size: 9.5px; fill: #a84300; }
+    .legend-title { font-size: 11px; font-weight: 700; fill: #2c3e50; }
+    .legend-text { font-size: 10.5px; fill: #5a6a7a; }
+  ]]></style>
+
+  <!-- Canvas background -->
+  <rect width="1200" height="590" fill="#ffffff"/>
+
+  <!-- Header -->
+  <text x="36" y="38" class="title">Abstract Mental Model: Nodes, Composite Nodes, Sockets, and Links</text>
+  <text x="36" y="58" class="subtitle">The domain descriptors specialize one graph abstraction: typed Sockets carry Streams; Links check compatibility and propagate requirements; Composite Nodes hide internal wiring.</text>
+
+  <!-- ========================================================= -->
+  <!-- 1. SOURCE NODE (e.g. DatasetDescriptor)                   -->
+  <!-- ========================================================= -->
+  <rect x="36" y="100" width="218" height="254" rx="10" fill="url(#node-grad)" stroke="#7a8fa6" stroke-width="1.6"/>
+  <rect x="36" y="100" width="218" height="34" rx="10" fill="#3a5068"/>
+  <rect x="36" y="122" width="218" height="12" fill="#3a5068"/>
+  <text x="145" y="122" text-anchor="middle" class="node-header">Source Node</text>
+  <text x="145" y="151" text-anchor="middle" class="node-sub">(DatasetDescriptor: outputs only)</text>
+
+  <!-- Output sockets on right edge (x = 254) -->
+  <text x="236" y="185" text-anchor="end" class="socket-label">stream A</text>
+  <text x="236" y="198" text-anchor="end" class="socket-meta">CameraStream (HWC, raw)</text>
+  <circle cx="254" cy="188" r="6" fill="#27ae60" stroke="#ffffff" stroke-width="2"/>
+
+  <text x="236" y="241" text-anchor="end" class="socket-label">stream B</text>
+  <text x="236" y="254" text-anchor="end" class="socket-meta">VectorStream (groups 1..4)</text>
+  <circle cx="254" cy="244" r="6" fill="#d35400" stroke="#ffffff" stroke-width="2"/>
+
+  <text x="236" y="298" text-anchor="end" class="socket-label">stream C</text>
+  <text x="236" y="311" text-anchor="end" class="socket-meta">unwired stream (ignored)</text>
+  <circle cx="254" cy="301" r="6" fill="#95a5a6" stroke="#ffffff" stroke-width="2"/>
+
+  <text x="145" y="340" text-anchor="middle" class="socket-meta">Directionless recorded streams</text>
+
+  <!-- ========================================================= -->
+  <!-- 2. ADAPTER NODE (mechanical bridge on Link B)             -->
+  <!-- ========================================================= -->
+  <rect x="304" y="218" width="114" height="56" rx="8" fill="#fff6eb" stroke="#d35400" stroke-width="1.5" stroke-dasharray="4,2"/>
+  <text x="361" y="238" text-anchor="middle" class="adapter-title">Adapter</text>
+  <text x="361" y="253" text-anchor="middle" class="adapter-meta">slice / rename /</text>
+  <text x="361" y="265" text-anchor="middle" class="adapter-meta">HWC &#8596; CHW</text>
+  <circle cx="304" cy="244" r="5" fill="#d35400" stroke="#ffffff" stroke-width="1.5"/>
+  <circle cx="418" cy="244" r="5" fill="#d35400" stroke="#ffffff" stroke-width="1.5"/>
+
+  <!-- Link A (direct match) -->
+  <line x1="260" y1="188" x2="462" y2="188" stroke="#27ae60" stroke-width="2.2" marker-end="url(#arrow-green)"/>
+  <text x="361" y="179" text-anchor="middle" class="link-green">Link: direct_match</text>
+
+  <!-- Link B (bridged via adapter) -->
+  <line x1="260" y1="244" x2="298" y2="244" stroke="#d35400" stroke-width="2" marker-end="url(#arrow-amber)"/>
+  <line x1="423" y1="244" x2="462" y2="244" stroke="#d35400" stroke-width="2" marker-end="url(#arrow-amber)"/>
+  <text x="361" y="210" text-anchor="middle" class="link-amber">Link: bridgeable_mechanical</text>
+
+  <!-- ========================================================= -->
+  <!-- 3. COMPOSITE NODE (e.g. ServingDescriptor)                -->
+  <!-- ========================================================= -->
+  <rect x="470" y="92" width="430" height="300" rx="12" fill="url(#comp-grad)" stroke="#2267a0" stroke-width="2"/>
+  <rect x="470" y="92" width="430" height="36" rx="12" fill="#2267a0"/>
+  <rect x="470" y="116" width="430" height="12" fill="#2267a0"/>
+  <text x="685" y="115" text-anchor="middle" class="node-header">Composite Node (Black-Box External Contract)</text>
+  <text x="685" y="145" text-anchor="middle" class="node-sub">(ServingDescriptor = Runtime + Loaded ModelDescriptor + Internal Transforms)</text>
+
+  <!-- External input sockets on Composite left edge (x = 470) -->
+  <circle cx="470" cy="188" r="6.5" fill="#27ae60" stroke="#ffffff" stroke-width="2"/>
+  <circle cx="470" cy="244" r="6.5" fill="#d35400" stroke="#ffffff" stroke-width="2"/>
+  <circle cx="470" cy="308" r="6.5" fill="#95a5a6" stroke="#ffffff" stroke-width="2"/>
+  <text x="486" y="311" class="socket-meta">optional input (unbound / zero-masked)</text>
+
+  <!-- Inner subgraph box -->
+  <rect x="492" y="159" width="386" height="130" rx="8" fill="#ffffff" stroke="#8eb4d6" stroke-width="1.2" stroke-dasharray="5,3"/>
+  <text x="685" y="176" text-anchor="middle" class="socket-meta" font-weight="700">Internal Subgraph (hidden from external callers; used to derive external contract)</text>
+
+  <!-- Inner Node 1: Preprocessor -->
+  <rect x="506" y="189" width="98" height="84" rx="7" fill="#f4f8fc" stroke="#7a9bb8" stroke-width="1.2"/>
+  <text x="555" y="211" text-anchor="middle" class="socket-label">Preprocess</text>
+  <text x="555" y="227" text-anchor="middle" class="socket-meta">resize, CHW,</text>
+  <text x="555" y="241" text-anchor="middle" class="socket-meta">normalize</text>
+  <text x="555" y="255" text-anchor="middle" class="socket-meta">(stats)</text>
+
+  <!-- Inner Node 2: Model -->
+  <rect x="634" y="189" width="102" height="84" rx="7" fill="#edf2f7" stroke="#4a647f" stroke-width="1.5"/>
+  <text x="685" y="213" text-anchor="middle" class="socket-label">Model Node</text>
+  <text x="685" y="230" text-anchor="middle" class="socket-meta">(ModelDescriptor)</text>
+  <text x="685" y="246" text-anchor="middle" class="socket-meta">normalized I/O</text>
+  <text x="685" y="260" text-anchor="middle" class="socket-meta">+ chunk horizon</text>
+
+  <!-- Inner Node 3: Postprocessor -->
+  <rect x="766" y="189" width="98" height="84" rx="7" fill="#f4f8fc" stroke="#7a9bb8" stroke-width="1.2"/>
+  <text x="815" y="211" text-anchor="middle" class="socket-label">Postprocess</text>
+  <text x="815" y="227" text-anchor="middle" class="socket-meta">unnormalize,</text>
+  <text x="815" y="241" text-anchor="middle" class="socket-meta">decode delta</text>
+  <text x="815" y="255" text-anchor="middle" class="socket-meta">(stats)</text>
+
+  <!-- Internal links -->
+  <line x1="477" y1="188" x2="504" y2="211" stroke="#5a6a7a" stroke-width="1.4" marker-end="url(#arrow)"/>
+  <line x1="477" y1="244" x2="504" y2="244" stroke="#5a6a7a" stroke-width="1.4" marker-end="url(#arrow)"/>
+  <line x1="604" y1="231" x2="632" y2="231" stroke="#5a6a7a" stroke-width="1.5" marker-end="url(#arrow)"/>
+  <line x1="736" y1="231" x2="764" y2="231" stroke="#5a6a7a" stroke-width="1.5" marker-end="url(#arrow)"/>
+  <line x1="864" y1="231" x2="892" y2="231" stroke="#5a6a7a" stroke-width="1.5" marker-end="url(#arrow)"/>
+
+  <!-- Cross-socket constraint indicator cleanly below optional socket -->
+  <rect x="492" y="330" width="386" height="46" rx="6" fill="#fffdf5" stroke="#d9b44a" stroke-width="1.2"/>
+  <text x="685" y="349" text-anchor="middle" class="constraint-title">Node-Level Cross-Socket Constraints</text>
+  <text x="685" y="366" text-anchor="middle" class="constraint-meta">relative_to(action, state)  &#8226;  sensor_group  &#8226;  shared_cadence</text>
+
+  <!-- External output socket on Composite right edge (x = 900) -->
+  <circle cx="900" cy="231" r="6.5" fill="#27ae60" stroke="#ffffff" stroke-width="2"/>
+
+  <!-- ========================================================= -->
+  <!-- 4. ENDPOINT NODE (e.g. EnvironmentDescriptor)             -->
+  <!-- ========================================================= -->
+  <rect x="970" y="130" width="194" height="202" rx="10" fill="url(#node-grad)" stroke="#7a8fa6" stroke-width="1.6"/>
+  <rect x="970" y="130" width="194" height="34" rx="10" fill="#3a5068"/>
+  <rect x="970" y="152" width="194" height="12" fill="#3a5068"/>
+  <text x="1067" y="152" text-anchor="middle" class="node-header">Endpoint Node</text>
+  <text x="1067" y="180" text-anchor="middle" class="node-sub">(EnvironmentDescriptor)</text>
+
+  <!-- Input socket on left edge (x = 970) -->
+  <circle cx="970" cy="231" r="6" fill="#27ae60" stroke="#ffffff" stroke-width="2"/>
+  <text x="984" y="229" class="socket-label">command in</text>
+  <text x="984" y="242" class="socket-meta">VectorStream (raw, unit)</text>
+
+  <!-- Output socket on left edge (closed feedback) -->
+  <circle cx="970" cy="294" r="6" fill="#2267a0" stroke="#ffffff" stroke-width="2"/>
+  <text x="984" y="292" class="socket-label">sensor / state out</text>
+  <text x="984" y="305" class="socket-meta">feeds next control step</text>
+
+  <!-- Link from Composite out -> Endpoint in -->
+  <line x1="907" y1="231" x2="962" y2="231" stroke="#27ae60" stroke-width="2.2" marker-end="url(#arrow-green)"/>
+  <text x="935" y="220" text-anchor="middle" class="link-green">Link</text>
+
+  <!-- ========================================================= -->
+  <!-- Requirement Backpropagation Arrow (bottom)                -->
+  <!-- ========================================================= -->
+  <path d="M 1067 332 L 1067 434 L 145 434 L 145 362" stroke="#6c5ce7" stroke-width="2" stroke-dasharray="6,4" fill="none" marker-end="url(#arrow-backprop)"/>
+  <rect x="440" y="418" width="330" height="30" rx="15" fill="#f3f1fe" stroke="#b9aef7" stroke-width="1.2"/>
+  <text x="605" y="437" text-anchor="middle" class="link-purple">Requirement Backpropagation (preflight &amp; auto-wiring)</text>
+
+  <!-- ========================================================= -->
+  <!-- Legend / Mapping Bar                                      -->
+  <!-- ========================================================= -->
+  <rect x="36" y="478" width="1128" height="86" rx="8" fill="#f7f9fb" stroke="#cfd8e3" stroke-width="1.2"/>
+  <text x="56" y="500" class="legend-title">How the Mental Model Maps to the Normative Specification (specs/semantic-model.md)</text>
+  <text x="56" y="521" class="legend-text">&#8226; <tspan font-weight="700" fill="#2c3e50">Nodes</tspan> appear as explicit domain descriptors: DatasetDescriptor, ModelDescriptor, ServingDescriptor (Composite), and EnvironmentDescriptor.</text>
+  <text x="56" y="539" class="legend-text">&#8226; <tspan font-weight="700" fill="#2c3e50">Sockets</tspan> appear as typed Stream entries (CameraStream, DepthStream, VectorStream, LanguageStream, LatentStream) with physical qualifiers for disambiguation.</text>
+  <text x="56" y="556" class="legend-text">&#8226; <tspan font-weight="700" fill="#2c3e50">Links &amp; Adapters</tspan> are compatibility-checking operations over two descriptors, not static fields serialized inside artifact metadata.</text>
+</svg>
