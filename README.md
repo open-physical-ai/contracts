@@ -6,33 +6,38 @@
 ![License: Apache 2.0](https://img.shields.io/badge/license-Apache%202.0-blue)
 
 Robotic policies move across separate tools for datasets, training, serving, and
-evaluation. Incomplete or mismatched metadata breaks runs after multi-GB
-downloads or causes silent score drops (for example, [vLLM-Omni falling back to default scaling](https://github.com/vllm-project/vllm-omni/blob/06a28821a7f72bdb436c3df656b10f67fded0846/vllm_omni/diffusion/models/pi05/processor_pi05.py#L542)
-when a checkpoint omits normalization stats). Beyond omitted fields, native
-formats lack semantics (action modes, camera roles, coordinate frames) required
-to automate compatibility.
+evaluation. Missing or mismatched metadata breaks runs after multi-GB downloads
+or causes silent score drops (for example, [vLLM-Omni falling back to default
+scaling](https://github.com/vllm-project/vllm-omni/blob/06a28821a7f72bdb436c3df656b10f67fded0846/vllm_omni/diffusion/models/pi05/processor_pi05.py#L542)
+when a checkpoint omits normalization stats). Beyond omitted files, native formats lack the physical semantics (camera roles,
+left/right laterality, coordinate frames, units, action modes) needed to check
+compatibility without manual glue.
 
 We work in existing communities to close those gaps in native formats and map
-them onto a shared semantic model, rather than inventing another manifest
-standard.
+them onto a shared semantic information model instead of inventing another
+manifest standard.
 
 ![Physical AI Workflow Boundaries and Semantic Contracts](docs/architecture/diagrams/01-workflow-contracts.svg)
 
-Read the [semantic model overview](docs/architecture/semantic-model-overview.md)
-and draft [v0.1.0 specifications](specs/README.md) (`specs/semantic-model.md`,
-`specs/mappings/lerobot.md`). `physical_ai_contracts` and `paitool` inspect
-native metadata on local directories and `hf://` repos without downloading
-weights or datasets. Run them in CI gates, pipeline preflight steps, or
-downstream tools.
+`physical_ai_contracts` and `paitool` inspect native metadata on local
+directories and `hf://` repositories without downloading weights or datasets.
+Run them in CI gates, curation workflows, or downstream evaluation and serving
+pipelines.
 
-> **Early stage and experimental.** Current checks cover a narrow set of
-> formats, and APIs and report formats will change. Report bugs or metadata gaps
-> in [GitHub Issues](https://github.com/open-physical-ai/contracts/issues).
+- **Architecture & mental model:** [Semantic Information Model Overview](docs/architecture/semantic-model-overview.md)
+- **Normative specs (`v0.1.0`):** [Specifications Index](specs/README.md) ([core semantic model](specs/semantic-model.md), [LeRobot mapping & gap overlay](specs/mappings/lerobot.md), [serving discovery notes](specs/bindings/serving-discovery.md))
+- **Vocabulary & check statuses:** [Glossary](GLOSSARY.md) and [Check status semantics](docs/status-semantics.md)
 
-## Using `paitool`
+> **Early stage and experimental.** Checks cover a narrow set of robotics
+> formats (LeRobot v3 datasets, LeRobot v0.7.0 checkpoints, and single-arm /
+> bimanual / humanoid WBC overlays). APIs and report fields will evolve. Report
+> bugs or metadata gaps in [GitHub Issues](https://github.com/open-physical-ai/contracts/issues).
 
-Use [uv](https://docs.astral.sh/uv/getting-started/installation/) to install
-`paitool` with Hugging Face support from the [v0.0.2 GitHub release](https://github.com/open-physical-ai/contracts/releases/tag/v0.0.2).
+---
+
+## Quick Start (`paitool`)
+
+Install `paitool` with Hugging Face support using [uv](https://docs.astral.sh/uv/getting-started/installation/) from the [v0.0.2 GitHub release](https://github.com/open-physical-ai/contracts/releases/tag/v0.0.2) (or install from a local checkout with `uv sync --extra hf` for unreleased features on this branch):
 
 ```sh
 WHEEL=https://github.com/open-physical-ai/contracts/releases/download/v0.0.2/physical_ai_contracts-0.0.2-py3-none-any.whl
@@ -40,8 +45,7 @@ WHEEL=https://github.com/open-physical-ai/contracts/releases/download/v0.0.2/phy
 uv tool install "physical-ai-contracts[hf] @ $WHEEL"
 ```
 
-Try a pinned π₀.₅ checkpoint and LIBERO dataset. These commands read metadata
-without downloading weights or dataset payloads.
+Run metadata-only checks against a pinned π₀.₅ checkpoint and LIBERO dataset (zero weights or dataset payloads downloaded):
 
 ```sh
 MODEL=hf://Lilac2302/pi05-libero-ft-bootstrap-m0-v2@193ea24dad92f1110bb4221a0306d55d27dc95ab
@@ -55,28 +59,39 @@ paitool check-compatibility "$MODEL" --target vla-eval@9b9e6ec --benchmark liber
 paitool export oci-annotations "$MODEL"
 ```
 
-Use `describe` to inspect features and declared lineage, `validate` to check
-metadata and asset references, `check-compatibility` for generic
-artifact-to-artifact checks or target-specific preflight
-(`lerobot-train@v0.7.0`, `vla-eval@9b9e6ec`, `vllm-omni@v0.34.0`), and `export` (`card` or
-`oci-annotations`) to emit standard Hugging Face front matter or pre-pull OCI
-image annotations. Passing preflight does not prove that the checkpoint loads,
-that its stated training history is accurate, or that the model and dataset use
-the same action mode.
+### Commands at a Glance
 
-Use `hf://org/model` or `hf://datasets/org/dataset` for your own Hub artifacts.
-Append `@revision` to select a branch, tag, or commit. You can also replace
-either Hub URI with a local directory containing
-`config.json` (checkpoint) or `meta/info.json` (dataset). A standard
-Hugging Face cache snapshot
-(`…/models--<org>--<name>/snapshots/<revision>/` or `datasets--…`) works as
-that local directory without a flag or copy step: file links into the
-repository cache's own `blobs/` are followed, a missing or unreadable blob is
-reported as an unknown local evidence gap instead of a broken artifact, and a
-link resolving anywhere else — including through a `blobs` entry that is
-itself a link out of the repository cache — is a layout violation that is
-never opened. For
-example:
+| Command | Purpose |
+| --- | --- |
+| `paitool describe <artifact>` | Inspect native declarations, lineage, and the projected semantic IR `descriptor`. |
+| `paitool validate <artifact>` | Check native metadata, asset references, stats sidecars, and (when present) strict `physical_ai_contract` overlay rules. |
+| `paitool check-compatibility <ckpt> [dataset]` | Check artifact compatibility, consumer targets (`lerobot-train@v0.7.0`, `vla-eval@9b9e6ec`, `vllm-omni@v0.34.0`), or benchmark requirements (`--requirements libero_object`). Curated artifacts auto-wire cameras and verify action semantics from declared qualifiers. |
+| `paitool curate <artifact>` | Interactively (or via `--contract FILE`) add a minimal, validated `physical_ai_contract` YAML overlay to `README.md`, writing to stdout, `--output FILE`, or a `README.md`-only `--push-to-hub REPO_ID` commit. |
+| `paitool export card \| oci-annotations <artifact>` | Emit standard Hugging Face card front matter or flat pre-pull OCI image annotations. |
+| `paitool verify-evidence <record> <artifact>` | Hash and verify staged files against a prior `validate` evidence record. |
+| `paitool probe-endpoint <ws-url> --observation JSON` | Run one client-side policy exchange against a serving endpoint and compare it against declared expectations. |
+
+Passing preflight checks declared metadata and asset references; it does not prove that weights load, that training history claims are truthful, or (for uncurated artifacts without declared semantics) that two sides share an action mode.
+
+### Curating Missing Semantics (`paitool curate`)
+
+Native LeRobot files omit physical semantics (camera mounting/laterality, action mode, coordinate frames, units, channel groups), and strict `draccus` loaders reject unknown keys in `config.json`. `paitool curate` keeps `config.json` untouched and writes only missing semantic facts into a minimal `physical_ai_contract` block in `README.md` YAML front matter:
+
+```sh
+# Interactive wizard: shows basis-labeled suggestions, requires explicit confirmation
+paitool curate "$DATASET" --output ./curated-README.md
+
+# Scriptable non-interactive mode (JSON or YAML answers) + README-only Hub upload
+paitool curate ./my-checkpoint --contract contract.yaml --push-to-hub my-org/my-checkpoint
+```
+
+Once curated, `validate` fails on unknown keys, unsupported `schema_version`, or
+native contradictions, and `check-compatibility` resolves camera roles, vector
+groups, and action modes without manual `--camera-map` flags.
+
+### Artifact Inputs (Hub URIs and Local Directories)
+
+Pass `hf://org/model[@rev]`, `hf://datasets/org/dataset[@rev]`, or a local directory containing `config.json` (checkpoint) or `meta/info.json` (dataset):
 
 ```sh
 paitool describe ./checkpoint
@@ -84,120 +99,89 @@ paitool check-compatibility ./checkpoint ./dataset
 paitool export card ./checkpoint --base-model org/base --base-model-relation finetune --in-place
 ```
 
-| Flag | Use it to |
+Standard Hugging Face cache snapshots (`…/{models,datasets}--<org>--<name>/snapshots/<rev>/`) work as local directories without extra flags: links into the cache's own `blobs/` are followed, missing blobs report an `unknown` local evidence gap, and links escaping the cache are rejected as layout violations without opening targets.
+
+### Common Flags
+
+| Flag | Purpose |
 | --- | --- |
-| `--format json` | Get a machine-readable report. The default is `text`; `yaml` is also available (`export oci-annotations` supports `json`, `env`, `oci-flags`). |
-| `--offline` | Use cached Hub metadata after an online run, without contacting the Hub. Pin `@<commit>` to inspect the same revision again. |
-| `--kind checkpoint` or `--kind dataset` | Tell `describe`, `validate`, or `export` which kind of artifact to inspect when auto-detection cannot decide. |
-| `--target TARGET` | Select a consumer target for `check-compatibility` (e.g. `lerobot-train@v0.7.0`, `vla-eval@9b9e6ec`, `vllm-omni@v0.34.0`). Omit for generic checks. |
-| `--requirements NAME_OR_FILE` | Give `check-compatibility` benchmark requirements as data: a built-in suite name (`libero_object`) or a JSON document. Harness-agnostic; no configuration is generated. The built-in profile pins the π₀.₅ LIBERO training resolution (224×224); a candidate served through a resize boundary (for example a 256×256 `pi05_libero_base` declaration) should supply its own requirements document naming the resized resolution instead. |
-| `--load-report FILE` | Give `check-compatibility` (`vllm-omni@v0.34.0` target) the serving stack's versioned load report: revision, normalizer, stats source, fallback events. See [Serving load report](load-report.md). A reported fallback cannot be softened by anything else. |
-| `--serving-binding NAME` | Attest which replica the load report describes. Recorded as supplied; never inferred or verified. |
-| `--observation JSON` | Give `probe-endpoint` the representative observation (inline JSON or a file). A known-mandatory violation withholds it: nothing is sent. |
-| `--camera-map JSON_OR_FILE` | Give `check-compatibility` an inline JSON object or JSON file path mapping cameras to policy slots. |
-| `--dataset-repo-id ORG/NAME` | Give `check-compatibility` the dataset ID for a local dataset when targeting `lerobot-train`. A Hub URI supplies it automatically. |
+| `--format {text,json,yaml}` | Output format (`export oci-annotations` uses `json`, `env`, `oci-flags`). |
+| `--offline` | Replay cached Hub metadata without contacting the Hub (pin `@<commit>` for exact replay). |
+| `--kind {checkpoint,dataset}` | Override artifact kind when auto-detection cannot decide. |
+| `--target TARGET` | Consumer target for `check-compatibility`: `lerobot-train@v0.7.0`, `vla-eval@9b9e6ec`, or `vllm-omni@v0.34.0`. |
+| `--requirements NAME_OR_FILE` | Harness-agnostic benchmark requirements (`libero_object` or a JSON document). Curated checkpoints match via semantic qualifiers and mechanical resize bridges; uncurated candidates require exact native shapes. |
+| `--load-report FILE` | Serving stack load report for `vllm-omni@v0.34.0` (revision, normalizer, stats source, fallback events). See [Serving load report](docs/load-report.md). |
+| `--serving-binding NAME` | Operator attestation naming the replica a load report describes (recorded as supplied). |
+| `--camera-map JSON_OR_FILE` | Explicit camera-to-slot mapping (JSON object or file path). |
+| `--contract FILE` | Confirmed `physical_ai_contract` JSON/YAML answers for non-interactive `paitool curate`. |
+| `--output FILE` / `--push-to-hub REPO_ID` | Destination for `paitool curate` (`README.md` to file or README-only Hub commit; stdout by default). |
+| `--observation JSON` | Representative observation for `probe-endpoint` (withheld if a mandatory requirement fails). |
+| `--dataset-repo-id ORG/NAME` | Dataset repo ID for local datasets targeting `lerobot-train` (Hub URIs supply it). |
 
-Run `paitool <command> --help` for the full list. For scripts, `validate`,
-`check-compatibility`, `verify-evidence`, and `probe-endpoint` exit `0` for
-pass, `1` for fail, `3` for unknown, and `2` for usage errors;
-`verify-evidence` with an empty record also exits `0`. A probe whose endpoint
-does not disclose interpretable capabilities exits `3` even when the wire
-exchange passes.
+Run `paitool <command> --help` for the complete flag reference.
 
-The four check statuses (`pass`, `fail`, `unknown`, `not_applicable`) are a
-public contract with stable meanings across releases; check codes and report
-fields evolve under version pins. See
-[Check status semantics](docs/status-semantics.md) for the evidence rules,
-status combination order, and the consumer gating pattern.
+### Exit Codes and Check Statuses
 
-## Using the `physical_ai_contracts` library
+In scripts, `validate`, `check-compatibility`, `verify-evidence`, and `probe-endpoint` exit:
+- `0` for `pass` (or empty `verify-evidence` record)
+- `1` for `fail`
+- `3` for `unknown` (including probes whose endpoint discloses no interpretable capabilities)
+- `2` for usage errors
 
-Add the wheel to your `uv` project. Reuse `WHEEL` from the CLI install block.
-This records a versioned wheel URL in the project.
+The four statuses (`pass`, `fail`, `unknown`, `not_applicable`) are a stable public contract. See [Check status semantics](docs/status-semantics.md) for combination rules and gating guidance.
+
+---
+
+## Using the Python Library
+
+Add the wheel to a `uv` project (reusing `WHEEL` from above):
 
 ```sh
 uv add "physical-ai-contracts[hf] @ $WHEEL"
 ```
 
-Use `MODEL` and `DATASET` from the CLI example to run validation and trainer
-preflight in Python:
-
-```sh
-uv run python - "$MODEL" "$DATASET" <<'PYCODE'
-import sys
-
+```python
 from physical_ai_contracts import check_compatibility, validate
 
-model, dataset = sys.argv[1:]
+model = "hf://Lilac2302/pi05-libero-ft-bootstrap-m0-v2@193ea24dad92f1110bb4221a0306d55d27dc95ab"
+dataset = "hf://datasets/HuggingFaceVLA/libero@86958911c0f959db2bbbdb107eb3e17c5f9c798e"
+
 report = validate(model)
 print("Checkpoint metadata:", report["status"])
-for finding in report["findings"]:
-    print(finding["code"], finding["summary"])
 
 training = check_compatibility(model, dataset, target="lerobot-train@v0.7.0")
 print("Fine-tuning preflight:", training["status"])
 if training["configuration"] is not None:
     print("Candidate trainer arguments:", training["configuration"]["argv"])
-PYCODE
 ```
 
-## Python API
+### Public API
 
-All public operations are imported from `physical_ai_contracts`; shared type
-aliases and report `TypedDict` shapes live in
-[`physical_ai_contracts.reports`](src/physical_ai_contracts/reports.py).
+Import public operations from `physical_ai_contracts` and typed report shapes from [`physical_ai_contracts.reports`](src/physical_ai_contracts/reports.py). Every inspection, validation, compatibility, and export function accepts a local path, an `hf://` URI, or an in-memory `ArtifactEvidence`.
 
 | Symbol | Purpose |
 | --- | --- |
-| `describe(artifact, ...)` | Inspect native metadata, features, and declared lineage. |
-| `validate(artifact, ...)` | Check declarations, asset references, and referenced stats content (bounded reads). A partial file listing cannot establish absence. |
-| `verify_evidence(record, artifact)` | Compare a later mount against the files `validate` inspected (paths and SHA-256 digests). Reads only the recorded paths. |
-| `probe_endpoint(endpoint, observation, *, expectations=None, profile=None, ...)` | Check one policy exchange against a serving endpoint client-side: reachability, the request (withheld on a known violation), the observed action chunk, and the advertised compatibility are independent results; undisclosed capabilities keep the overall status `unknown`. A structural pass does not establish correct use of inputs or action scaling. |
-| `check_compatibility(checkpoint, dataset=None, *, target=None, requirements=None, ...)` | Run generic artifact-to-artifact checks, consumer-target preflight (`lerobot-train@v0.7.0`, `vla-eval@9b9e6ec`, `vllm-omni@v0.34.0`), or harness-agnostic runner-supplied benchmark requirements (`libero_object`). |
-| `fetch_hub(uri, *, offline=False, ...)` | Fetch metadata-only `ArtifactEvidence` from an `hf://` repository URI (or replay offline from cache). |
-| `render_repo_card(artifact, ...)` | Render an updated Hugging Face `README.md` card without modifying disk. |
+| `describe(artifact, ...)` | Inspect native metadata, features, lineage, and the projected semantic `descriptor`. |
+| `validate(artifact, ...)` | Check declarations, asset references, stats sidecars, and strict `physical_ai_contract` overlays when present. |
+| `check_compatibility(checkpoint, dataset=None, ...)` | Check artifact pairs, consumer targets (`lerobot-train@v0.7.0`, `vla-eval@9b9e6ec`, `vllm-omni@v0.34.0`), or benchmark requirements (`libero_object`). |
+| `verify_evidence(record, artifact)` | Compare a later mount against paths and SHA-256 digests recorded by `validate`. |
+| `probe_endpoint(endpoint, observation, ...)` | Check one policy exchange client-side (reachability, request, action chunk, advertised capabilities). |
+| `fetch_hub(uri, *, offline=False, ...)` | Fetch metadata-only `ArtifactEvidence` from an `hf://` URI (or replay offline from cache). |
+| `render_repo_card(artifact, ...)` | Render an updated Hugging Face `README.md` card without writing to disk. |
 | `export_oci_annotations(artifact, ...)` | Export pre-pull summary and pinned lineage as a flat OCI `string -> string` annotation map. |
-| `ArtifactEvidence` | In-memory metadata documents and optional `file_listing` for callers that manage their own transport. |
-| `ArtifactResolutionError`, `OfflineCacheMissError` | `ValueError` subclasses raised on URI resolution, Hub request, or offline cache-miss failures. |
+| `ArtifactEvidence` | In-memory metadata documents and optional `file_listing` for caller-managed transport. |
+| `ArtifactResolutionError`, `OfflineCacheMissError` | `ValueError` subclasses for URI, Hub request, or offline cache-miss failures. |
 
-All inspection, validation, compatibility, and export functions accept local
-paths, `hf://` URIs, or in-memory `ArtifactEvidence`. See function docstrings
-for arguments.
+Reports from `validate`, `check_compatibility`, and `probe_endpoint` carry both `library_version` and `report_format_version` so persisted outputs remain interpretable across upgrades.
 
-Machine-readable reports from `validate`, `check_compatibility`, and
-`probe_endpoint` carry two independent identifiers: `library_version` (the
-installed package version that produced the report) and
-`report_format_version` (the shape of the report, bumped on incompatible
-changes). Check codes and detailed fields evolve under the format version;
-the four status meanings are the stable surface. Persisted reports can be
-interpreted after a library upgrade by reading both. `describe` and
-`verify_evidence` (a single check result) do not carry them.
+---
 
-## Pinning a release
+## Versioning, Builds, and Contributing
 
-The package version is derived from git (PEP 440 with a commit prefix), so
-a rebuilt image can pin the exact version: `uv add
-"physical-ai-contracts[hf]==0.0.1.post37.dev0+ga6853d1"`. Versions with a
-`+g…` local segment are installable from self-built `dist/` artifacts or a
-private index, not from PyPI, which rejects local versions; a plain
-release version (built at a tag) is what a public index carries. To
-produce installable artifacts, run `make build` (wheel and sdist land in
-`dist/`, each carrying the exact version metadata; a test asserts the
-built metadata matches the VCS-derived version). The first build fetches
-the pinned build backends from PyPI; later builds reuse the uv cache.
-In a development checkout, the installed package may still report the
-version from the last `uv sync` rather than the current commit; pin from
-built artifacts or a published index for reproducibility.
+- **Local verification:** Run `make lint test build` (GNU Make, `uv`, ShellCheck, `shfmt`) before opening a PR. `make build` emits VCS-versioned wheel and sdist artifacts under `dist/`.
+- **Pinning versions:** Development builds carry PEP 440 `+g<commit>` local versions for self-built wheels or private indexes; tagged `v*` releases produce plain public versions.
+- **Publishing:** Register PyPI Trusted Publishing (`open-physical-ai/contracts`, workflow `publish.yml`) and push a `v*` tag, or build from a clean tag checkout and run `uv publish --token <token>`.
 
-Publishing is a deliberate human step: register the repository as a PyPI
-Trusted Publisher (project `physical-ai-contracts`, owner
-`open-physical-ai`, repository `contracts`, workflow `publish.yml`), then
-push a `v*` tag — the Publish workflow builds from the tag, runs the
-tests, and uploads via trusted publishing. To publish manually instead,
-build from a clean tag checkout and run `uv publish --token <token>`.
-
-## Contributing and license
-
-Report bugs in [GitHub Issues](https://github.com/open-physical-ai/contracts/issues) or open a [pull request](https://github.com/open-physical-ai/contracts/pulls). Before submitting a PR, run `make lint test build` with GNU Make, `uv`, ShellCheck, and `shfmt` installed.
+Report bugs in [GitHub Issues](https://github.com/open-physical-ai/contracts/issues) or open a [pull request](https://github.com/open-physical-ai/contracts/pulls).
 
 License: [Apache 2.0](LICENSE).
