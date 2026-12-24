@@ -16,10 +16,14 @@ We work in existing communities to close those gaps in native formats and map
 them onto a shared semantic model, rather than inventing another manifest
 standard.
 
-`physical_ai_contracts` and `paitool` take a first step (semantic model
-specifications will follow). They inspect native metadata on local directories
-and `hf://` repos without downloading weights or datasets. Run them in CI gates,
-pipeline preflight steps, or downstream tools.
+![Physical AI Workflow Boundaries and Semantic Contracts](docs/architecture/diagrams/01-workflow-contracts.svg)
+
+Read the [semantic model overview](docs/architecture/semantic-model-overview.md)
+and draft [v0.1.0 specifications](specs/README.md) (`specs/semantic-model.md`,
+`specs/mappings/lerobot.md`). `physical_ai_contracts` and `paitool` inspect
+native metadata on local directories and `hf://` repos without downloading
+weights or datasets. Run them in CI gates, pipeline preflight steps, or
+downstream tools.
 
 > **Early stage and experimental.** Current checks cover a narrow set of
 > formats, and APIs and report formats will change. Report bugs or metadata gaps
