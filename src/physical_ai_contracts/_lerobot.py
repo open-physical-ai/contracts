@@ -925,6 +925,9 @@ def describe(artifact, *, kind=None, inspect_stats=False, action_mode=None):
     when the optional stats reader is installed.
     ``action_mode`` declares the effective mode of the stored dataset action or
     the checkpoint's postprocessed action; it does not change an artifact.
+    Artifacts carrying a ``physical_ai_contract`` block add a ``descriptor``
+    key with their projection onto the shared semantic model; overlay parse
+    and conflict findings surface in ``findings`` exactly once.
     """
     evidence = EvidenceView(artifact)
     native = _read_native_metadata(evidence, kind)
@@ -939,8 +942,39 @@ def describe(artifact, *, kind=None, inspect_stats=False, action_mode=None):
     dependencies, check = _adapter_base(evidence, native)
     description["load_time_dependencies"] = dependencies
     description["findings"].extend(check.findings)
+    _describe_semantic_descriptor(artifact, native, description)
     description["findings"] = [finding.as_dict() for finding in description["findings"]]
     return description
+
+
+def _describe_semantic_descriptor(artifact, native, description):
+    """Populate ``descriptor`` for every recognized LeRobot layout.
+
+    Brownfield and curated artifacts alike get a uniform semantic IR view;
+    a recognized layout without a ``physical_ai_contract`` block projects
+    the native semantics only. When a block is present, its parse and
+    conflict findings join the report findings once, deduplicated against
+    the native findings.
+    """
+    from ._lerobot_ir import project_lerobot
+
+    projected = project_lerobot(artifact, kind=native.kind)
+    if native.format_basis is None:
+        return
+    description["descriptor"] = projected.descriptor.to_dict()
+    if not projected.overlay_present:
+        return
+    existing = {
+        (finding.status, finding.code, finding.source, finding.summary)
+        for finding in description["findings"]
+    }
+    description["findings"].extend(
+        finding
+        for finding in projected.findings
+        if finding.code in _CONTRACT_FINDING_CODES
+        and (finding.status, finding.code, finding.source, finding.summary)
+        not in existing
+    )
 
 
 def _check_reference(value, source, findings, presence, *, directory=False):
@@ -1573,6 +1607,55 @@ def _processor_checks(processors, evidence, presence):
     )
 
 
+# Findings owned by the physical_ai_contract overlay: parse errors, merge
+# conflicts, and the IR's normalization-stats defect. Everything else the
+# projection reports is already owned by the native checks above.
+_CONTRACT_FINDING_CODES = frozenset(
+    {
+        "unknown_contract_key",
+        "unsupported_contract_version",
+        "malformed_contract",
+        "contract_native_conflict",
+        "missing_normalization_stats",
+    }
+)
+
+
+def _semantic_contract_check(artifact, kind, checks):
+    """The ``semantic_contract`` check, or ``None`` without a contract block.
+
+    Projects the artifact through the semantic-model mapping and folds the
+    overlay's parse and merge findings into one check. Native structural
+    findings stay with the native checks; ``missing_normalization_stats``
+    is skipped when the processor checks already reported the same defect
+    so nothing is reported twice.
+    """
+    from ._lerobot_ir import project_lerobot
+
+    projected = project_lerobot(artifact, kind=kind)
+    if not projected.overlay_present:
+        return None
+    stats_reported = any(
+        finding.status == "fail"
+        and finding.code
+        in ("normalization_stats_missing", "normalization_feature_stats_missing")
+        for check in checks
+        for finding in check.findings
+    )
+    findings = tuple(
+        finding
+        for finding in projected.findings
+        if finding.code in _CONTRACT_FINDING_CODES
+        and not (stats_reported and finding.code == "missing_normalization_stats")
+    )
+    return CheckResult(
+        "semantic_contract",
+        "Semantic contract overlay",
+        "pass",
+        findings,
+    )
+
+
 def validate(
     artifact,
     *,
@@ -1607,6 +1690,9 @@ def validate(
     dependencies, adapter_check = _adapter_base(evidence, native, adapter_base_revision)
     if adapter_check.status != "not_applicable":
         checks.append(adapter_check)
+    contract_check = _semantic_contract_check(artifact, native.kind, checks)
+    if contract_check is not None:
+        checks.append(contract_check)
     serialized = [check.as_dict() for check in checks]
     return {
         "kind": description["kind"],

@@ -155,14 +155,19 @@ def _card_refs(card, field, findings):
 
 
 def _overlay_for(card, findings):
-    """Parse the card's ``physical_ai_contract`` block when one is declared."""
+    """Parse the card's ``physical_ai_contract`` block when one is declared.
+
+    Returns ``(overlay, present)``: ``present`` records whether the card
+    declared the block at all, independently of whether it parsed, so a
+    present-but-broken block still surfaces its findings.
+    """
     if card is None or "physical_ai_contract" not in card:
-        return None
+        return None, False
     overlay, overlay_findings = parse_contract(
         card.get("physical_ai_contract"), source=_CONTRACT_PTR
     )
     findings.extend(overlay_findings)
-    return overlay
+    return overlay, True
 
 
 def _ref_exists(ref, streams):
@@ -691,7 +696,7 @@ def _project_dataset(evidence):
     coverage = None
     lineage = None
     card = _read_card(evidence, findings)
-    overlay = _overlay_for(card, findings)
+    overlay, overlay_present = _overlay_for(card, findings)
 
     if data is not None and native.format_basis is not None:
         provenance["streams"] = "meta/info.json#/features"
@@ -789,7 +794,12 @@ def _project_dataset(evidence):
     )
     if usable and overlay.constraints:
         provenance["constraints"] = f"{_CONTRACT_PTR}/constraints"
-    return ProjectedDescriptor(descriptor, provenance, tuple(findings))
+    return ProjectedDescriptor(
+        descriptor,
+        provenance,
+        tuple(findings),
+        overlay_present=overlay_present,
+    )
 
 
 def _dataset_coverage(data, findings, provenance):
@@ -1032,7 +1042,7 @@ def _project_checkpoint(evidence):
     load_dependencies: tuple = ()
     lineage = None
     card = _read_card(evidence, findings)
-    overlay = _overlay_for(card, findings)
+    overlay, overlay_present = _overlay_for(card, findings)
 
     preprocessor = _read_processor_metadata(evidence, "policy_preprocessor.json")
     postprocessor = _read_processor_metadata(evidence, "policy_postprocessor.json")
@@ -1208,7 +1218,12 @@ def _project_checkpoint(evidence):
         provenance["constraints"] = f"{_CONTRACT_PTR}/constraints"
     if usable and overlay.precision is not None:
         provenance["precision"] = f"{_CONTRACT_PTR}/precision"
-    return ProjectedDescriptor(descriptor, provenance, tuple(findings))
+    return ProjectedDescriptor(
+        descriptor,
+        provenance,
+        tuple(findings),
+        overlay_present=overlay_present,
+    )
 
 
 def _checkpoint_lineage(evidence, data, card, findings):

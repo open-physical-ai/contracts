@@ -635,8 +635,14 @@ _T = TypeVar("_T")
 
 @dataclass(frozen=True)
 class ProjectedDescriptor(Generic[_T]):
-    """A projected descriptor with its evidence sources and findings."""
+    """A projected descriptor with its evidence sources and findings.
+
+    ``overlay_present`` records whether the artifact's model card declared a
+    ``physical_ai_contract`` block at all, independently of whether that
+    block parsed: a present-but-broken block still surfaces its findings.
+    """
 
     descriptor: _T
     provenance: Mapping[str, str] = field(default_factory=dict)
     findings: tuple[Finding, ...] = ()
+    overlay_present: bool = False

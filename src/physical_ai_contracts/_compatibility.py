@@ -24,6 +24,13 @@ from ._lerobot import (
     _read_processor_metadata,
     _read_processors,
 )
+from ._lerobot_ir import project_lerobot
+from ._matching import (
+    check_descriptors,
+    match_finding,
+    match_findings,
+)
+from ._model import CameraStream, DatasetDescriptor
 from ._pi05 import (
     _LIBERO_CAMERAS,
     _PAD_PREFIX,
@@ -651,6 +658,111 @@ def _check_trainer_files(base: EvidenceView) -> list[Finding]:
     return findings
 
 
+# Contract-overlay findings that make a declared block unusable for matching.
+_INVALID_CONTRACT_CODES = frozenset(
+    {
+        "unknown_contract_key",
+        "unsupported_contract_version",
+        "malformed_contract",
+        "contract_native_conflict",
+    }
+)
+
+
+def _contract_projection(artifact, kind):
+    """The semantic projection when the card declares a contract block.
+
+    ``None`` when the artifact carries no ``physical_ai_contract`` block at
+    all; a present-but-broken block still returns its projection so its
+    failures can surface.
+    """
+    projected = project_lerobot(artifact, kind=kind)
+    return projected if projected.overlay_present else None
+
+
+def _contract_failures(projected):
+    """The contract parse/conflict failures of a present block."""
+    if projected is None:
+        return ()
+    return tuple(
+        finding
+        for finding in projected.findings
+        if finding.status == "fail" and finding.code in _INVALID_CONTRACT_CODES
+    )
+
+
+def _usable_contract(projected):
+    """Whether a present block parsed cleanly and established streams."""
+    if projected is None or _contract_failures(projected):
+        return False
+    descriptor = projected.descriptor
+    streams = (
+        descriptor.streams
+        if isinstance(descriptor, DatasetDescriptor)
+        else {**descriptor.inputs, **descriptor.outputs}
+    )
+    return bool(streams)
+
+
+def _broken_contract_check(findings):
+    """The failing semantic check for a present-but-broken contract block."""
+    return CheckResult(
+        "semantic_contract",
+        "Semantic contract compatibility",
+        "pass",
+        findings,
+    )
+
+
+def _contract_camera_check(compatibility, data_projection, base_projection):
+    """Camera mapping from qualifier-verified bindings.
+
+    Returns ``(check, mapping, sources)`` in the trainer's vocabulary:
+    ``mapping`` holds only the non-identity dataset-to-slot renames the
+    match established, and each entry's source records that physical
+    qualifiers (not key equality) verified the binding.
+    """
+    dataset_streams = data_projection.descriptor.streams
+    checkpoint_inputs = base_projection.descriptor.inputs
+    camera_matches = [
+        match
+        for match in compatibility.reports[0].matches
+        if isinstance(checkpoint_inputs.get(match.consumer_key), CameraStream)
+    ]
+    findings = tuple(
+        finding
+        for match in camera_matches
+        if (finding := match_finding(match)) is not None
+    )
+    mapping = {
+        producer_key: consumer_key
+        for producer_key, consumer_key in compatibility.reports[0].stream_map.items()
+        if producer_key != consumer_key
+        and isinstance(dataset_streams.get(producer_key), CameraStream)
+    }
+    sources = dict.fromkeys(mapping, "contract:stream_qualifiers")
+    check = CheckResult("camera_mapping", "Camera mapping", "pass", findings)
+    return check, mapping, sources
+
+
+def _contract_semantic_check(compatibility, camera_findings):
+    """The semantic-contract check: every finding the camera check omits."""
+    findings = tuple(
+        finding
+        for finding in (
+            *compatibility.findings,
+            *match_findings(compatibility),
+        )
+        if finding not in camera_findings
+    )
+    return CheckResult(
+        "semantic_contract",
+        "Semantic contract compatibility",
+        "pass",
+        findings,
+    )
+
+
 def _check_compatibility(
     checkpoint: ArtifactInput,
     dataset: ArtifactInput | None = None,
@@ -820,12 +932,15 @@ def _check_compatibility(
         dependencies, adapter_check = _adapter_base(base, native_base)
         tokenizer_deps, _unsupported = _tokenizer_dependencies(_read_processors(base))
         base_desc["load_time_dependencies"] = [*dependencies, *tokenizer_deps]
+        base_projection = _contract_projection(checkpoint_input, "checkpoint")
+        contract_failures = _contract_failures(base_projection)
         section, benchmark_check = check_benchmark_requirements(
             base_desc,
             native_base.data,
             resolved_requirements,
             camera_map=camera_map,
             checkpoint_action_mode=checkpoint_action_mode,
+            contract_ir=base_projection if _usable_contract(base_projection) else None,
         )
         checks: list[CheckResult] = [
             CheckResult(
@@ -838,6 +953,10 @@ def _check_compatibility(
         if adapter_check.status != "not_applicable":
             checks.append(adapter_check)
         checks.append(benchmark_check)
+        if contract_failures:
+            # A present-but-broken contract block fails loud instead of
+            # silently falling back to the brownfield checks.
+            checks.append(_broken_contract_check(contract_failures))
         serialized = [check.as_dict() for check in checks]
         return with_hub_sources(
             with_producer(
@@ -938,22 +1057,49 @@ def _check_compatibility(
         )
         checks.append(profile_check)
 
-    camera_check, mapping, sources, _ = _check_camera_mapping(
-        camera_map,
-        cameras,
-        slots,
-        dataset_keys,
-        policy_type=policy_type,
-        dataset_repo_id=dataset_repo_id,
-        padded_libero=padded_libero,
-        feature_metadata_available=bool(base_desc["format"] and data_desc["format"]),
+    base_projection = _contract_projection(checkpoint_input, "checkpoint")
+    data_projection = _contract_projection(dataset_input, "dataset")
+    contract_failures = (
+        *_contract_failures(base_projection),
+        *_contract_failures(data_projection),
     )
-    checks.append(camera_check)
+    contract_compat = None
+    if _usable_contract(base_projection) and _usable_contract(data_projection):
+        contract_compat = check_descriptors(
+            data_projection.descriptor,
+            base_projection.descriptor,
+            explicit_map=camera_map,
+        )
+
+    if contract_compat is not None:
+        camera_check, mapping, sources = _contract_camera_check(
+            contract_compat, data_projection, base_projection
+        )
+        checks.append(camera_check)
+        checks.append(_contract_semantic_check(contract_compat, camera_check.findings))
+    else:
+        camera_check, mapping, sources, _ = _check_camera_mapping(
+            camera_map,
+            cameras,
+            slots,
+            dataset_keys,
+            policy_type=policy_type,
+            dataset_repo_id=dataset_repo_id,
+            padded_libero=padded_libero,
+            feature_metadata_available=bool(
+                base_desc["format"] and data_desc["format"]
+            ),
+        )
+        checks.append(camera_check)
+        if contract_failures:
+            # A present-but-broken contract block fails loud instead of
+            # silently falling back to the brownfield checks.
+            checks.append(_broken_contract_check(contract_failures))
 
     # Layer 3: Target-specific preflight & configuration generation.
     setting_sources: dict[str, str | dict[str, str]] = {}
     assumptions: list[dict[str, str | dict[str, str]]] = []
-    if sources or (cameras and cameras == slots):
+    if contract_compat is None and (sources or (cameras and cameras == slots)):
         assumptions.append(
             {
                 "source": "camera_map",
@@ -1113,6 +1259,7 @@ def _check_compatibility(
             resolved_requirements,
             camera_map=camera_map,
             checkpoint_action_mode=checkpoint_action_mode,
+            contract_ir=base_projection if _usable_contract(base_projection) else None,
         )
         checks.append(benchmark_check)
     # Computed after every check (including the benchmark check) so the
