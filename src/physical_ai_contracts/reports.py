@@ -60,6 +60,7 @@ __all__ = [
     "SourceDict",
     "StatsComparisonDict",
     "Status",
+    "StreamBindingDict",
     "TrainingConfiguration",
     "TrainingHistoryDict",
     "ValidationReport",
@@ -314,13 +315,28 @@ class ActionSemanticsDict(TypedDict):
     summary: str
 
 
+class StreamBindingDict(TypedDict):
+    """One resolved stream binding and its required bridges from semantic matching."""
+
+    direction: Literal["observation", "action", "input", "output"]
+    producer_key: str | None
+    consumer_key: str
+    outcome: str
+    match_basis: str | None
+    bridges: list[str]
+    detail: NotRequired[str]
+    candidates: NotRequired[list[str]]
+
+
 class BenchmarkRequirementsDict(TypedDict):
     """Runner-supplied benchmark requirements grouped by origin.
 
     ``benchmark_requirements`` holds what the suite demands of the
     candidate, ``policy_constraints`` what the candidate declares, and
     ``runner_choices`` what the runner supplies. Only declared evidence
-    is compared; undisclosed semantics stay ``unknown``.
+    is compared; undisclosed semantics stay ``unknown``. When semantic
+    matching ran, ``stream_bindings`` carries the resolved observation
+    and action bindings plus any required bridges.
     """
 
     suite: str
@@ -328,6 +344,7 @@ class BenchmarkRequirementsDict(TypedDict):
     benchmark_requirements: list[CheckResultDict]
     policy_constraints: list[CheckResultDict]
     runner_choices: list[CheckResultDict]
+    stream_bindings: NotRequired[list[StreamBindingDict]]
 
 
 class ServedLoadDict(TypedDict):
@@ -468,6 +485,7 @@ class CompatibilityReport(TypedDict):
     action_semantics: NotRequired[ActionSemanticsDict]
     benchmark: NotRequired[BenchmarkRequirementsDict]
     served_load: NotRequired[ServedLoadDict]
+    stream_bindings: NotRequired[list[StreamBindingDict]]
     locator: NotRequired[VersionedReferenceDict | None]
     lineage: NotRequired[dict[str, VersionedReferenceDict]]
     load_time_dependencies: NotRequired[list[LoadTimeDependencyDict]]

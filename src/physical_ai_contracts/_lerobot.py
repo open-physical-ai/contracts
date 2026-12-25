@@ -942,7 +942,7 @@ def describe(artifact, *, kind=None, inspect_stats=False, action_mode=None):
     dependencies, check = _adapter_base(evidence, native)
     description["load_time_dependencies"] = dependencies
     description["findings"].extend(check.findings)
-    _describe_semantic_descriptor(artifact, native, description)
+    _describe_semantic_descriptor(evidence, native, description)
     description["findings"] = [finding.as_dict() for finding in description["findings"]]
     return description
 
@@ -1690,7 +1690,7 @@ def validate(
     dependencies, adapter_check = _adapter_base(evidence, native, adapter_base_revision)
     if adapter_check.status != "not_applicable":
         checks.append(adapter_check)
-    contract_check = _semantic_contract_check(artifact, native.kind, checks)
+    contract_check = _semantic_contract_check(evidence, native.kind, checks)
     if contract_check is not None:
         checks.append(contract_check)
     serialized = [check.as_dict() for check in checks]

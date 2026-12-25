@@ -1481,3 +1481,67 @@ def test_derive_serving_descriptor_normalize_inputs_identity_fallback_stays_norm
     assert norm.state == "normalized"
     assert norm.stats_source is None
     assert norm.stats_ref is None
+
+
+def test_one_sided_vector_groups_compare_aggregate_width_not_subgroup_width():
+    # Producer declares 3 named LIBERO action subgroups (3 + 3 + 1 = 7) with
+    # stream-level delta mode and absolute gripper; consumer declares only
+    # stream-level width=7 and mode="delta" (no groups).
+    producer = VectorStream(
+        width=7,
+        role="control_target",
+        mode="delta",
+        groups=(
+            ChannelGroup(
+                name="ee_position", indices=(0, 1, 2), quantity="ee_position", unit="m"
+            ),
+            ChannelGroup(
+                name="ee_orientation",
+                indices=(3, 4, 5),
+                quantity="ee_orientation",
+                unit="rad",
+                orientation="axis_angle",
+            ),
+            ChannelGroup(
+                name="gripper",
+                indices=(6,),
+                quantity="gripper_opening",
+                unit="normalized",
+                mode="absolute",
+                gripper="binary_neg1_pos1_open_low",
+            ),
+        ),
+    )
+    bare_consumer = VectorStream(width=7, role="control_target", mode="delta")
+    report = match_streams({"action": producer}, {"action": bare_consumer})
+    assert report.outcome == "direct_match"
+
+    # Reverse: consumer requires per-group semantics that producer omits ->
+    # aggregate width matches, unverified subgroup semantics stay unknown
+    # (never false incompatible "8 producer dims vs 3 consumer dims").
+    bare_producer = VectorStream(width=8, role="proprioception", mode="absolute")
+    grouped_consumer = VectorStream(
+        width=8,
+        role="proprioception",
+        mode="absolute",
+        groups=(
+            ChannelGroup(
+                name="ee_position", indices=(0, 1, 2), quantity="ee_position", unit="m"
+            ),
+            ChannelGroup(
+                name="ee_orientation",
+                indices=(3, 4, 5),
+                quantity="ee_orientation",
+                unit="rad",
+            ),
+            ChannelGroup(
+                name="gripper", indices=(6, 7), quantity="gripper_opening", unit="m"
+            ),
+        ),
+    )
+    reverse = match_streams(
+        {"observation.state": bare_producer},
+        {"observation.state": grouped_consumer},
+    )
+    assert reverse.outcome == "unknown"
+    assert "per-group semantics" in (reverse.matches[0].detail or "")
