@@ -483,20 +483,20 @@ _LIBERO_STATE = {
     "groups": [
         {
             "name": "ee_position",
-            "indices": [0, 3],
+            "indices": "0..2",
             "quantity": "ee_position",
             "unit": "m",
         },
         {
             "name": "ee_orientation",
-            "indices": [3, 6],
+            "indices": "3..5",
             "quantity": "ee_orientation",
             "unit": "rad",
             "orientation": "axis_angle",
         },
         {
             "name": "gripper",
-            "indices": [6, 8],
+            "indices": "6..7",
             "quantity": "gripper_opening",
             "unit": "m",
         },
@@ -514,20 +514,20 @@ _LIBERO_ACTION = {
     "groups": [
         {
             "name": "ee_position",
-            "indices": [0, 3],
+            "indices": "0..2",
             "quantity": "ee_position",
             "unit": "m",
         },
         {
             "name": "ee_orientation",
-            "indices": [3, 6],
+            "indices": "3..5",
             "quantity": "ee_orientation",
             "unit": "rad",
             "orientation": "axis_angle",
         },
         {
             "name": "gripper",
-            "indices": [6, 7],
+            "indices": [6],
             "quantity": "gripper_opening",
             "unit": "normalized",
             "mode": "absolute",
@@ -578,28 +578,28 @@ _ALOHA_BASIS = (
     "the ALOHA bimanual station (specs/mappings/lerobot.md §5.2)"
 )
 _ALOHA_ARM_GROUPS = [
-    {"name": "left_arm", "location": "arm", "side": "left", "indices": [0, 6]},
+    {"name": "left_arm", "location": "arm", "side": "left", "indices": "0..5"},
     {
         "name": "left_gripper",
         "location": "gripper",
         "side": "left",
-        "indices": [6, 7],
+        "indices": [6],
         "quantity": "gripper_opening",
         "unit": "normalized",
     },
-    {"name": "right_arm", "location": "arm", "side": "right", "indices": [7, 13]},
+    {"name": "right_arm", "location": "arm", "side": "right", "indices": "7..12"},
     {
         "name": "right_gripper",
         "location": "gripper",
         "side": "right",
-        "indices": [13, 14],
+        "indices": [13],
         "quantity": "gripper_opening",
         "unit": "normalized",
     },
 ]
 _ALOHA_EFFORT_GROUPS = [
-    {"name": "left_arm", "location": "arm", "side": "left", "indices": [0, 7]},
-    {"name": "right_arm", "location": "arm", "side": "right", "indices": [7, 14]},
+    {"name": "left_arm", "location": "arm", "side": "left", "indices": "0..6"},
+    {"name": "right_arm", "location": "arm", "side": "right", "indices": "7..13"},
 ]
 _ALOHA_STREAMS = {
     "observation.state": {
@@ -636,10 +636,10 @@ _G1_BASIS = (
     "(specs/mappings/lerobot.md §5.3)"
 )
 _G1_GROUPS = [
-    {"name": "left_arm", "location": "arm", "side": "left", "indices": [0, 7]},
-    {"name": "right_arm", "location": "arm", "side": "right", "indices": [7, 14]},
-    {"name": "left_hand", "location": "hand", "side": "left", "indices": [14, 21]},
-    {"name": "right_hand", "location": "hand", "side": "right", "indices": [21, 28]},
+    {"name": "left_arm", "location": "arm", "side": "left", "indices": "0..6"},
+    {"name": "right_arm", "location": "arm", "side": "right", "indices": "7..13"},
+    {"name": "left_hand", "location": "hand", "side": "left", "indices": "14..20"},
+    {"name": "right_hand", "location": "hand", "side": "right", "indices": "21..27"},
 ]
 _G1_STREAMS = {
     "observation.state": {

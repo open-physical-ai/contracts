@@ -272,10 +272,10 @@ def test_analyze_curation_g1_profile_stereo_pair_and_sensor_group():
     ]
     groups = found["streams.observation.state"].value["groups"]
     assert [(g["name"], g["indices"]) for g in groups] == [
-        ("left_arm", [0, 7]),
-        ("right_arm", [7, 14]),
-        ("left_hand", [14, 21]),
-        ("right_hand", [21, 28]),
+        ("left_arm", "0..6"),
+        ("right_arm", "7..13"),
+        ("left_hand", "14..20"),
+        ("right_hand", "21..27"),
     ]
     # The native depth camera carries no key-name hint and stays untouched.
     assert "streams.observation.images.cam_left_depth" not in found

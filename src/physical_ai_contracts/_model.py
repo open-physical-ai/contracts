@@ -427,7 +427,7 @@ _INHERITABLE = (
 class ChannelGroup(_JsonMixin):
     """A named slice of a vector stream.
 
-    ``indices`` holds explicit integer positions (``[0, 3]`` parses to
+    ``indices`` holds explicit integer positions (``"0..2"`` parses to
     ``(0, 1, 2)``), so ``len(indices)`` always equals the number of
     per-dimension channel entries.
     """
