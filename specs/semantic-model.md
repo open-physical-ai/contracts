@@ -183,7 +183,7 @@ Semantic properties follow a three-level inheritance chain: `VectorStream` -> `C
 | Field | Type | Description |
 | --- | --- | --- |
 | `name` | `string` | Group label (`arm`, `left_arm`, `right_arm`, `gripper`, `left_gripper`, `right_gripper`, `left_hand`, `right_hand`, `left_leg`, `right_leg`, `waist`, `head`, `ee_position`, `ee_orientation`, `navigate_command`, `base_height_command`, `padding`). |
-| `indices` | `[int, int] \| list[int]` | Contiguous half-open `[start, end)` slice or explicit index list (supporting interleaved joint orders). |
+| `indices` | `string \| list[int]` | Inclusive range string `"start..end"` (`0 <= start <= end`, for example `"0..2"`) or explicit list of unique non-negative integer positions (for example `[6]` or `[0, 2, 5]`, supporting interleaved joint orders). |
 | `location` | `head \| torso \| waist \| arm \| wrist \| hand \| gripper \| leg \| base \| null` | Subsystem for this group. |
 | `side` | `left \| right \| center \| null` | Laterality in the embodiment's own body frame. |
 | `quantity` | `enum` | `joint_position`, `joint_velocity`, `joint_effort`, `ee_position`, `ee_orientation`, `gripper_opening`, `linear_velocity`, `angular_velocity`, `projected_gravity`, `base_height`, `imu_orientation`, `imu_angular_velocity`, `imu_linear_acceleration`, `heading`, `latent_motion_token`, `padding`. |

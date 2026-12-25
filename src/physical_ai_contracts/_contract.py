@@ -8,6 +8,7 @@ strictly -- unknown keys and unsupported schema versions fail loud -- and
 minimal overlay, given the native-only projection to diff against.
 """
 
+import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from math import isfinite
@@ -289,34 +290,37 @@ def _text_value(findings, value, source):
     return value
 
 
+_INCLUSIVE_RANGE = re.compile(r"^([0-9]+)\.\.([0-9]+)$")
+
+
 def _indices(findings, value, source):
-    """Explicit integer positions; ``[start, end)`` expands, duplicates fail.
+    """Explicit integer positions; ``"start..end"`` is inclusive, lists are exact.
 
     Normalizing to positions keeps ``len(group.indices)`` equal to the
     per-dimension channel count, so ranges never need special-casing.
     """
-    if not isinstance(value, list):
+    if isinstance(value, str):
+        match = _INCLUSIVE_RANGE.fullmatch(value.strip())
+        if match is not None:
+            start, end = int(match.group(1)), int(match.group(2))
+            if start <= end:
+                return tuple(range(start, end + 1))
         _fail(
             findings,
             source,
             "malformed_contract",
             "Invalid group indices",
-            detail="Declare [start, end) or a list of non-negative integers.",
+            detail=(
+                'Inclusive ranges need "start..end" with 0 <= start <= end, '
+                f"got {value!r}."
+            ),
         )
         return None
-    if len(value) == 2 and all(type(item) is int for item in value):
-        start, end = value
-        if 0 <= start < end:
-            return tuple(range(start, end))
-        _fail(
-            findings,
-            source,
-            "malformed_contract",
-            "Invalid group indices",
-            detail=f"Half-open ranges need 0 <= start < end, got {value!r}.",
-        )
-        return None
-    if value and all(type(item) is int and item >= 0 for item in value):
+    if (
+        isinstance(value, list)
+        and value
+        and all(type(item) is int and item >= 0 for item in value)
+    ):
         if len(set(value)) != len(value):
             _fail(
                 findings,
@@ -333,8 +337,10 @@ def _indices(findings, value, source):
         source,
         "malformed_contract",
         "Invalid group indices",
-        detail=f"Expected [start, end) with 0 <= start < end, or a nonempty "
-        f"list of non-negative integers, got {value!r}.",
+        detail=(
+            'Expected an inclusive range "start..end" (0 <= start <= end) '
+            f"or a nonempty list of unique non-negative integers, got {value!r}."
+        ),
     )
     return None
 
@@ -1261,13 +1267,13 @@ def _render_stream(stream, native_stream):
 
 
 def _render_group(group, stream, native_stream):
-    # Contiguous ascending positions render as the minimal half-open range;
-    # everything else renders as the explicit position list.
+    # Contiguous ascending runs of 2+ positions render as an inclusive
+    # "start..end" range; singletons and sparse sets render as explicit lists.
     positions = list(group.indices)
-    if positions and positions == list(
+    if len(positions) >= 2 and positions == list(
         range(positions[0], positions[0] + len(positions))
     ):
-        rendered_indices = [positions[0], positions[0] + len(positions)]
+        rendered_indices: str | list[int] = f"{positions[0]}..{positions[-1]}"
     else:
         rendered_indices = positions
     entry: dict[str, object] = {"name": group.name, "indices": rendered_indices}

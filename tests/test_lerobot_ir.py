@@ -597,7 +597,7 @@ schema_version: "0.1.0"
 streams:
   action:
     groups:
-      - {name: ee_position, indices: [0, 9], quantity: ee_position}
+      - {name: ee_position, indices: "0..8", quantity: ee_position}
 """,
         )
     )
@@ -760,7 +760,7 @@ def test_libero_dataset_curation_round_trip():
     assert "rate_hz" not in overlay
     streams = overlay["streams"]
     assert "role" not in streams["observation.images.image2"]  # implied by wrist
-    assert streams["observation.state"]["groups"][2]["indices"] == [6, 8]
+    assert streams["observation.state"]["groups"][2]["indices"] == "6..7"
     assert streams["action"]["groups"][2]["mode"] == "absolute"
 
 

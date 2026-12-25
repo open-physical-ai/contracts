@@ -88,13 +88,13 @@ def test_parse_contract_reads_a_minimal_valid_overlay():
                     "groups": [
                         {
                             "name": "ee_position",
-                            "indices": [0, 3],
+                            "indices": "0..2",
                             "unit": "m",
                             "channels": [{"name": "x"}, {"symbol": "y"}],
                         },
                         {
                             "name": "gripper",
-                            "indices": [3, 8],
+                            "indices": "3..7",
                             "quantity": "gripper_opening",
                         },
                     ],
@@ -273,15 +273,17 @@ def test_parse_contract_validates_indices_signs_and_revisions():
             "streams": {
                 "a": {
                     "groups": [
-                        {"name": "bad_start", "indices": [-1, 3]},
-                        {"name": "empty_range", "indices": [3, 3]},
+                        {"name": "bad_start", "indices": "-1..3"},
+                        {"name": "reversed_range", "indices": "5..2"},
+                        {"name": "bad_range_str", "indices": "0..a"},
                         {"name": "not_ints", "indices": ["0", 3]},
                         {"name": "no_indices"},
                         {"name": "explicit", "indices": [0, 2, 5]},
+                        {"name": "pair_explicit", "indices": [0, 5]},
                         {"name": "empty_list", "indices": []},
                         {"name": "negative_list", "indices": [0, -2]},
                         {"name": "floats", "indices": [0.0, 3]},
-                        {"name": "", "indices": [0, 1]},
+                        {"name": "", "indices": "0..1"},
                     ]
                 }
             },
@@ -289,13 +291,14 @@ def test_parse_contract_validates_indices_signs_and_revisions():
     )
     assert overlay is not None
     groups = overlay.streams["a"].groups
-    assert [g.name for g in groups] == ["explicit"]
+    assert [g.name for g in groups] == ["explicit", "pair_explicit"]
     assert groups[0].indices == (0, 2, 5)
+    assert groups[1].indices == (0, 5)
     group_findings = [
         f for f in findings if f.source.startswith(f"{SOURCE}/streams/a/groups")
     ]
     assert all(f.code == "malformed_contract" for f in group_findings)
-    assert len(group_findings) == 8
+    assert len(group_findings) == 9
     assert overlay.revisions == {"repo/three": "abc123"}
     revision_findings = [
         f for f in findings if f.source.startswith(f"{SOURCE}/revisions")
@@ -530,20 +533,20 @@ def test_render_contract_overlay_emits_the_minimal_overlay():
                 "groups": [
                     {
                         "name": "ee_position",
-                        "indices": [0, 3],
+                        "indices": "0..2",
                         "quantity": "ee_position",
                         "unit": "m",
                     },
                     {
                         "name": "ee_orientation",
-                        "indices": [3, 6],
+                        "indices": "3..5",
                         "quantity": "ee_orientation",
                         "unit": "rad",
                         "orientation": "axis_angle",
                     },
                     {
                         "name": "gripper",
-                        "indices": [6, 8],
+                        "indices": "6..7",
                         "quantity": "gripper_opening",
                         "unit": "m",
                     },
@@ -557,20 +560,20 @@ def test_render_contract_overlay_emits_the_minimal_overlay():
                 "groups": [
                     {
                         "name": "ee_position",
-                        "indices": [0, 3],
+                        "indices": "0..2",
                         "quantity": "ee_position",
                         "unit": "m",
                     },
                     {
                         "name": "ee_orientation",
-                        "indices": [3, 6],
+                        "indices": "3..5",
                         "quantity": "ee_orientation",
                         "unit": "rad",
                         "orientation": "axis_angle",
                     },
                     {
                         "name": "gripper",
-                        "indices": [6, 7],
+                        "indices": [6],
                         "quantity": "gripper_opening",
                         "unit": "normalized",
                         "mode": "absolute",
@@ -835,8 +838,10 @@ def test_indices_normalize_to_positions_and_reject_duplicates():
             "streams": {
                 "v": {
                     "groups": [
-                        {"name": "range", "indices": [0, 3]},
-                        {"name": "single", "indices": [6, 7]},
+                        {"name": "range", "indices": "0..2"},
+                        {"name": "single_range", "indices": "6..6"},
+                        {"name": "single_list", "indices": [6]},
+                        {"name": "pair_explicit", "indices": [0, 5]},
                         {"name": "explicit", "indices": [0, 2, 5]},
                         {"name": "dupes", "indices": [0, 0, 2]},
                     ]
@@ -845,14 +850,22 @@ def test_indices_normalize_to_positions_and_reject_duplicates():
         }
     )
     groups = overlay.streams["v"].groups
-    assert [group.name for group in groups] == ["range", "single", "explicit"]
-    # Indices are explicit integer positions: ranges expand, and
+    assert [group.name for group in groups] == [
+        "range",
+        "single_range",
+        "single_list",
+        "pair_explicit",
+        "explicit",
+    ]
+    # Indices are explicit integer positions: inclusive ranges expand, and
     # len(indices) always equals the per-dimension channel count.
     assert groups[0].indices == (0, 1, 2)
     assert groups[1].indices == (6,)
-    assert groups[2].indices == (0, 2, 5)
+    assert groups[2].indices == (6,)
+    assert groups[3].indices == (0, 5)
+    assert groups[4].indices == (0, 2, 5)
     duplicates = [
-        f for f in findings if f.source == f"{SOURCE}/streams/v/groups/3/indices"
+        f for f in findings if f.source == f"{SOURCE}/streams/v/groups/5/indices"
     ]
     assert len(duplicates) == 1
     assert duplicates[0].code == "malformed_contract"
@@ -878,14 +891,18 @@ def test_rendered_indices_are_minimal_ranges_or_explicit_lists():
             ),
             "sparse": VectorStream(
                 width=6,
-                groups=(ChannelGroup(name="s", indices=(0, 2, 5)),),
+                groups=(
+                    ChannelGroup(name="s", indices=(0, 2, 5)),
+                    ChannelGroup(name="p", indices=(0, 5)),
+                ),
             ),
         }
     )
     overlay = render_contract_overlay(descriptor)
     contiguous = overlay["streams"]["contiguous"]["groups"]
-    assert [group["indices"] for group in contiguous] == [[0, 3], [3, 6], [6, 7]]
+    assert [group["indices"] for group in contiguous] == ["0..2", "3..5", [6]]
     assert overlay["streams"]["sparse"]["groups"][0]["indices"] == [0, 2, 5]
+    assert overlay["streams"]["sparse"]["groups"][1]["indices"] == [0, 5]
     # The rendered forms parse back to the same positions.
     parsed, findings = parse_contract(overlay)
     assert findings == ()
@@ -894,6 +911,7 @@ def test_rendered_indices_are_minimal_ranges_or_explicit_lists():
         (3, 4, 5),
         (6,),
     ]
+    assert [g.indices for g in parsed.streams["sparse"].groups] == [(0, 2, 5), (0, 5)]
 
 
 def test_parse_and_render_derivations():

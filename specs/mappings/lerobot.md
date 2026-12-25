@@ -153,7 +153,7 @@ physical_ai_contract:
       sign: 1 | -1                # default: 1
       groups:
         - name: string
-          indices: [start, end]   # half-open [start, end) or list of ints
+          indices: "0..2"         # inclusive range "start..end" or list of unique non-negative ints (e.g. [6] or [0, 2, 5])
           location: string
           side: left | right | center
           quantity: string        # optional override
@@ -231,18 +231,18 @@ physical_ai_contract:
       axis_convention: ROS_FLU
       mode: absolute
       groups:
-        - {name: ee_position,    indices: [0, 3], quantity: ee_position,     unit: m}
-        - {name: ee_orientation, indices: [3, 6], quantity: ee_orientation,  unit: rad, orientation: axis_angle}
-        - {name: gripper,        indices: [6, 8], quantity: gripper_opening, unit: m}
+        - {name: ee_position,    indices: "0..2", quantity: ee_position,     unit: m}
+        - {name: ee_orientation, indices: "3..5", quantity: ee_orientation,  unit: rad, orientation: axis_angle}
+        - {name: gripper,        indices: "6..7", quantity: gripper_opening, unit: m}
     action:
       role: control_target
       frame: base_link
       axis_convention: ROS_FLU
       mode: delta
       groups:
-        - {name: ee_position,    indices: [0, 3], quantity: ee_position,     unit: m}
-        - {name: ee_orientation, indices: [3, 6], quantity: ee_orientation,  unit: rad, orientation: axis_angle}
-        - {name: gripper,        indices: [6, 7], quantity: gripper_opening, unit: normalized, mode: absolute, gripper: binary_neg1_pos1_open_low}
+        - {name: ee_position,    indices: "0..2", quantity: ee_position,     unit: m}
+        - {name: ee_orientation, indices: "3..5", quantity: ee_orientation,  unit: rad, orientation: axis_angle}
+        - {name: gripper,        indices: [6],    quantity: gripper_opening, unit: normalized, mode: absolute, gripper: binary_neg1_pos1_open_low}
   constraints:
     - {kind: relative_to, target: action.ee_position, reference: observation.state.ee_position}
 ---
@@ -280,18 +280,18 @@ physical_ai_contract:
       axis_convention: ROS_FLU
       mode: absolute
       groups:
-        - {name: ee_position,    indices: [0, 3], quantity: ee_position,     unit: m}
-        - {name: ee_orientation, indices: [3, 6], quantity: ee_orientation,  unit: rad, orientation: axis_angle}
-        - {name: gripper,        indices: [6, 8], quantity: gripper_opening, unit: m}
+        - {name: ee_position,    indices: "0..2", quantity: ee_position,     unit: m}
+        - {name: ee_orientation, indices: "3..5", quantity: ee_orientation,  unit: rad, orientation: axis_angle}
+        - {name: gripper,        indices: "6..7", quantity: gripper_opening, unit: m}
     action:
       role: control_target
       frame: base_link
       axis_convention: ROS_FLU
       mode: delta
       groups:
-        - {name: ee_position,    indices: [0, 3], quantity: ee_position,     unit: m}
-        - {name: ee_orientation, indices: [3, 6], quantity: ee_orientation,  unit: rad, orientation: axis_angle}
-        - {name: gripper,        indices: [6, 7], quantity: gripper_opening, unit: normalized, mode: absolute, gripper: binary_neg1_pos1_open_low}
+        - {name: ee_position,    indices: "0..2", quantity: ee_position,     unit: m}
+        - {name: ee_orientation, indices: "3..5", quantity: ee_orientation,  unit: rad, orientation: axis_angle}
+        - {name: gripper,        indices: [6],    quantity: gripper_opening, unit: normalized, mode: absolute, gripper: binary_neg1_pos1_open_low}
   constraints:
     - {kind: relative_to, target: action.ee_position, reference: observation.state.ee_position}
 ---
@@ -327,27 +327,27 @@ physical_ai_contract:
       unit: rad
       mode: absolute
       groups:
-        - {name: left_arm,      location: arm,     side: left,  indices: [0, 6]}
-        - {name: left_gripper,  location: gripper, side: left,  indices: [6, 7],   quantity: gripper_opening, unit: normalized}
-        - {name: right_arm,     location: arm,     side: right, indices: [7, 13]}
-        - {name: right_gripper, location: gripper, side: right, indices: [13, 14], quantity: gripper_opening, unit: normalized}
+        - {name: left_arm,      location: arm,     side: left,  indices: "0..5"}
+        - {name: left_gripper,  location: gripper, side: left,  indices: [6],     quantity: gripper_opening, unit: normalized}
+        - {name: right_arm,     location: arm,     side: right, indices: "7..12"}
+        - {name: right_gripper, location: gripper, side: right, indices: [13],    quantity: gripper_opening, unit: normalized}
     observation.effort:
       role: effort_feedback
       quantity: joint_effort
       unit: N*m
       groups:
-        - {name: left_arm,  location: arm, side: left,  indices: [0, 7]}
-        - {name: right_arm, location: arm, side: right, indices: [7, 14]}
+        - {name: left_arm,  location: arm, side: left,  indices: "0..6"}
+        - {name: right_arm, location: arm, side: right, indices: "7..13"}
     action:
       role: control_target
       quantity: joint_position
       unit: rad
       mode: absolute
       groups:
-        - {name: left_arm,      location: arm,     side: left,  indices: [0, 6]}
-        - {name: left_gripper,  location: gripper, side: left,  indices: [6, 7],   quantity: gripper_opening, unit: normalized}
-        - {name: right_arm,     location: arm,     side: right, indices: [7, 13]}
-        - {name: right_gripper, location: gripper, side: right, indices: [13, 14], quantity: gripper_opening, unit: normalized}
+        - {name: left_arm,      location: arm,     side: left,  indices: "0..5"}
+        - {name: left_gripper,  location: gripper, side: left,  indices: [6],     quantity: gripper_opening, unit: normalized}
+        - {name: right_arm,     location: arm,     side: right, indices: "7..12"}
+        - {name: right_gripper, location: gripper, side: right, indices: [13],    quantity: gripper_opening, unit: normalized}
 ```
 
 ---
@@ -378,20 +378,20 @@ physical_ai_contract:
       unit: rad
       mode: absolute
       groups:
-        - {name: left_arm,   location: arm,  side: left,  indices: [0, 7]}
-        - {name: right_arm,  location: arm,  side: right, indices: [7, 14]}
-        - {name: left_hand,  location: hand, side: left,  indices: [14, 21]}
-        - {name: right_hand, location: hand, side: right, indices: [21, 28]}
+        - {name: left_arm,   location: arm,  side: left,  indices: "0..6"}
+        - {name: right_arm,  location: arm,  side: right, indices: "7..13"}
+        - {name: left_hand,  location: hand, side: left,  indices: "14..20"}
+        - {name: right_hand, location: hand, side: right, indices: "21..27"}
     action:
       role: control_target
       quantity: joint_position
       unit: rad
       mode: absolute
       groups:
-        - {name: left_arm,   location: arm,  side: left,  indices: [0, 7]}
-        - {name: right_arm,  location: arm,  side: right, indices: [7, 14]}
-        - {name: left_hand,  location: hand, side: left,  indices: [14, 21]}
-        - {name: right_hand, location: hand, side: right, indices: [21, 28]}
+        - {name: left_arm,   location: arm,  side: left,  indices: "0..6"}
+        - {name: right_arm,  location: arm,  side: right, indices: "7..13"}
+        - {name: left_hand,  location: hand, side: left,  indices: "14..20"}
+        - {name: right_hand, location: hand, side: right, indices: "21..27"}
   constraints:
     - {kind: sensor_group, group_id: head_stereo, streams: [observation.images.cam_left_high, observation.images.cam_right_high]}
 ```
