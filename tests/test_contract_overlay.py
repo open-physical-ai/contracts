@@ -908,17 +908,17 @@ def test_parse_and_render_derivations():
     overlay, findings = parse_contract(
         {
             "schema_version": "0.1.0",
-            "derivations": {"HuggingFaceVLA/libero": "curation"},
+            "derivations": {"HuggingFaceVLA/libero": "duplication"},
         }
     )
     assert findings == ()
-    assert overlay.derivations == {"HuggingFaceVLA/libero": "curation"}
+    assert overlay.derivations == {"HuggingFaceVLA/libero": "duplication"}
 
     # Invalid operation and non-mapping block fail loudly.
     bad_op, op_findings = parse_contract(
         {
             "schema_version": "0.1.0",
-            "derivations": {"HuggingFaceVLA/libero": "duplicate"},
+            "derivations": {"HuggingFaceVLA/libero": "fork"},
         }
     )
     assert bad_op.derivations == {}
