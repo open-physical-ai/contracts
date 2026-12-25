@@ -605,6 +605,7 @@ _CURATE_LABELS = {
     "streams": "Streams",
     "constraints": "Constraints",
     "revisions": "Revision pins",
+    "derivations": "Derivations",
 }
 
 
@@ -700,6 +701,8 @@ def _apply_curate_answer(answers, path, value, stream_keys):
         answers["constraints"].extend(entries)
     elif path.startswith("revisions."):
         answers["revisions"][path[len("revisions.") :]] = value
+    elif path.startswith("derivations."):
+        answers["derivations"][path[len("derivations.") :]] = value
     elif path.startswith("streams."):
         key, field = _split_stream_path(path[len("streams.") :], stream_keys)
         if key is None:
@@ -846,7 +849,12 @@ def _curate_wizard(plan, build, *, input_fn=None, err_stream=None, color=None):
     grouped = _curate_items(plan, stream_keys)
     total = sum(len(items) for _, items in grouped)
     step = 0
-    answers: dict[str, object] = {"streams": {}, "revisions": {}, "constraints": []}
+    answers: dict[str, object] = {
+        "streams": {},
+        "revisions": {},
+        "derivations": {},
+        "constraints": [],
+    }
     for category, items in grouped:
         say()
         say(_curate_section_header(_CURATE_LABELS.get(category, category), color=color))
@@ -973,7 +981,14 @@ def _curate_command(args):
                 "curate requires --contract FILE when stdin is not a TTY; "
                 "interactive curation needs a terminal."
             )
-        plan = analyze_curation(args.root, kind=args.kind, offline=args.offline)
+        plan = analyze_curation(
+            args.root,
+            kind=args.kind,
+            offline=args.offline,
+            base_model=args.base_model,
+            datasets=args.dataset,
+            source_datasets=args.source_dataset,
+        )
         build = partial(build_curated_card, args.root, **build_kwargs)
         try:
             result = _curate_wizard(plan, build, color=err_color)

@@ -894,3 +894,53 @@ def test_rendered_indices_are_minimal_ranges_or_explicit_lists():
         (3, 4, 5),
         (6,),
     ]
+
+
+def test_parse_and_render_derivations():
+    from physical_ai_contracts._contract import render_contract_overlay
+    from physical_ai_contracts._model import (
+        DatasetDescriptor,
+        DerivationRef,
+        Lineage,
+        VersionedRef,
+    )
+
+    overlay, findings = parse_contract(
+        {
+            "schema_version": "0.1.0",
+            "derivations": {"HuggingFaceVLA/libero": "curation"},
+        }
+    )
+    assert findings == ()
+    assert overlay.derivations == {"HuggingFaceVLA/libero": "curation"}
+
+    # Invalid operation and non-mapping block fail loudly.
+    bad_op, op_findings = parse_contract(
+        {
+            "schema_version": "0.1.0",
+            "derivations": {"HuggingFaceVLA/libero": "duplicate"},
+        }
+    )
+    assert bad_op.derivations == {}
+    assert any(f.code == "malformed_contract" for f in op_findings)
+
+    _, block_findings = parse_contract(
+        {"schema_version": "0.1.0", "derivations": ["curation"]}
+    )
+    assert any(f.code == "malformed_contract" for f in block_findings)
+
+    # Rendering emits only derivations absent from native lineage.
+    merged = DatasetDescriptor(
+        lineage=Lineage(
+            source_datasets=(VersionedRef("HuggingFaceVLA/libero", "86958911"),),
+            derived_from=(
+                DerivationRef("HuggingFaceVLA/libero", "86958911", "curation"),
+            ),
+        )
+    )
+    native = DatasetDescriptor(
+        lineage=Lineage(source_datasets=(VersionedRef("HuggingFaceVLA/libero"),))
+    )
+    rendered = render_contract_overlay(merged, native=native)
+    assert rendered["derivations"] == {"HuggingFaceVLA/libero": "curation"}
+    assert rendered["revisions"] == {"HuggingFaceVLA/libero": "86958911"}

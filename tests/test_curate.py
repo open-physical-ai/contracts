@@ -1196,3 +1196,32 @@ def test_curate_wizard_formats_blocks_with_spacing_and_optional_color(
     captured = capsys.readouterr()
     assert "\033[" not in captured.err
     assert "\033[" not in out.read_text(encoding="utf-8")
+
+
+def test_curate_source_dataset_suggests_revision_and_derivation(tmp_path, monkeypatch):
+    sample = load("libero_dataset")
+    artifact = _greenfield(sample)
+    sha = "86958911c0f959db2bbbdb107eb3e17c5f9c798e"
+    plan = analyze_curation(
+        artifact,
+        kind="dataset",
+        source_datasets=["HuggingFaceVLA/libero"],
+    )
+    by_path = {s.path: s for s in plan.suggestions}
+    assert by_path["revisions.HuggingFaceVLA/libero"].value == sha
+    assert by_path["derivations.HuggingFaceVLA/libero"].value == "curation"
+
+    build = partial(
+        build_curated_card,
+        artifact,
+        kind="dataset",
+        source_datasets=["HuggingFaceVLA/libero"],
+    )
+    result = _curate_wizard(
+        plan, build, input_fn=_Replies(), err_stream=io.StringIO(), color=False
+    )
+    assert result is not None
+    assert result.contract["revisions"] == {"HuggingFaceVLA/libero": sha}
+    assert result.contract["derivations"] == {"HuggingFaceVLA/libero": "curation"}
+    assert _semantic(result.validation)["status"] == "pass"
+    assert "source_datasets:\n- HuggingFaceVLA/libero" in result.card_text

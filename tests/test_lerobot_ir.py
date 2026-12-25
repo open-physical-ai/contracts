@@ -1331,3 +1331,69 @@ constraints:
     assert len(conflicts) == 1
     assert "observation.images.cam_missing" in conflicts[0].detail
     assert projected.descriptor.constraints == ()
+
+
+def test_dataset_derivations_project_round_trip_and_reject_undeclared_locators():
+    from physical_ai_contracts._model import DerivationRef
+
+    sample = load("libero_dataset")
+    sha = "86958911c0f959db2bbbdb107eb3e17c5f9c798e"
+    readme = (
+        "---\n"
+        "task_categories:\n"
+        "  - robotics\n"
+        "source_datasets:\n"
+        "  - HuggingFaceVLA/libero\n"
+        "physical_ai_contract:\n"
+        '  schema_version: "0.1.0"\n'
+        "  revisions:\n"
+        f"    HuggingFaceVLA/libero: {sha}\n"
+        "  derivations:\n"
+        "    HuggingFaceVLA/libero: curation\n"
+        "---\n"
+    )
+    staged = evidence(sample, readme=readme)
+    p1 = project_lerobot_dataset(staged)
+    assert p1.findings == ()
+    assert p1.descriptor.lineage.derived_from == (
+        DerivationRef("HuggingFaceVLA/libero", sha, "curation"),
+    )
+
+    # Lossless round trip via render_contract_overlay.
+    bare_readme = "---\ntask_categories:\n  - robotics\nsource_datasets:\n  - HuggingFaceVLA/libero\n---\n"
+    native_proj = project_lerobot_dataset(evidence(sample, readme=bare_readme))
+    overlay = render_contract_overlay(p1.descriptor, native=native_proj.descriptor)
+    assert overlay["derivations"] == {"HuggingFaceVLA/libero": "curation"}
+    assert overlay["revisions"] == {"HuggingFaceVLA/libero": sha}
+
+    import yaml
+
+    re_readme = (
+        "---\n"
+        + yaml.safe_dump(
+            {
+                "task_categories": ["robotics"],
+                "source_datasets": ["HuggingFaceVLA/libero"],
+                "physical_ai_contract": overlay,
+            },
+            sort_keys=False,
+        )
+        + "---\n"
+    )
+    p2 = project_lerobot_dataset(evidence(sample, readme=re_readme))
+    assert p2.findings == ()
+    assert p2.descriptor == p1.descriptor
+
+    # Derivation referencing an undeclared locator triggers contract_native_conflict.
+    undeclared = _with_contract(
+        sample,
+        """
+schema_version: "0.1.0"
+derivations:
+  HuggingFaceVLA/libero: curation
+""",
+    )
+    bad = project_lerobot_dataset(undeclared)
+    conflicts = [f for f in bad.findings if f.code == "contract_native_conflict"]
+    assert len(conflicts) == 1
+    assert "HuggingFaceVLA/libero" in conflicts[0].detail
