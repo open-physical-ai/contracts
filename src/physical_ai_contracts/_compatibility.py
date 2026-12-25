@@ -29,6 +29,7 @@ from ._matching import (
     check_descriptors,
     match_finding,
     match_findings,
+    serialize_stream_bindings,
 )
 from ._model import CameraStream, DatasetDescriptor
 from ._pi05 import (
@@ -745,6 +746,30 @@ def _broken_contract_check(findings):
     )
 
 
+def _attach_broken_contract(
+    report,
+    checkpoint_input,
+    *,
+    file_listing=None,
+    file_listing_complete=False,
+):
+    """Fail loud on any target report when the checkpoint has a broken contract."""
+    view = EvidenceView(checkpoint_input, file_listing, file_listing_complete)
+    projection = _contract_projection(view, "checkpoint")
+    failures = _contract_failures(projection)
+    if not failures:
+        return report
+    check = _broken_contract_check(failures).as_dict()
+    checks = [*report.get("checks", ()), check]
+    findings = [*report.get("findings", ()), *check["findings"]]
+    return {
+        **report,
+        "status": combine_statuses(item["status"] for item in checks),
+        "checks": checks,
+        "findings": findings,
+    }
+
+
 def _contract_camera_check(compatibility, data_projection, base_projection):
     """Camera mapping from qualifier-verified bindings.
 
@@ -887,25 +912,35 @@ def _check_compatibility(
 
     if is_eval:
         return with_producer(
-            check_vla_eval(
+            _attach_broken_contract(
+                check_vla_eval(
+                    checkpoint_input,
+                    model_hub,
+                    checkpoint_file_listing=checkpoint_file_listing,
+                    checkpoint_file_listing_complete=checkpoint_file_listing_complete,
+                    camera_map=camera_map,
+                    checkpoint_action_mode=checkpoint_action_mode,
+                    target_options=target_options,
+                ),
                 checkpoint_input,
-                model_hub,
-                checkpoint_file_listing=checkpoint_file_listing,
-                checkpoint_file_listing_complete=checkpoint_file_listing_complete,
-                camera_map=camera_map,
-                checkpoint_action_mode=checkpoint_action_mode,
-                target_options=target_options,
+                file_listing=checkpoint_file_listing,
+                file_listing_complete=checkpoint_file_listing_complete,
             )
         )
 
     if is_loader:
         return with_producer(
-            check_vllm_omni_loader(
+            _attach_broken_contract(
+                check_vllm_omni_loader(
+                    checkpoint_input,
+                    model_hub,
+                    checkpoint_file_listing=checkpoint_file_listing,
+                    checkpoint_file_listing_complete=checkpoint_file_listing_complete,
+                    target_options=target_options,
+                ),
                 checkpoint_input,
-                model_hub,
-                checkpoint_file_listing=checkpoint_file_listing,
-                checkpoint_file_listing_complete=checkpoint_file_listing_complete,
-                target_options=target_options,
+                file_listing=checkpoint_file_listing,
+                file_listing_complete=checkpoint_file_listing_complete,
             )
         )
 
@@ -963,7 +998,7 @@ def _check_compatibility(
         dependencies, adapter_check = _adapter_base(base, native_base)
         tokenizer_deps, _unsupported = _tokenizer_dependencies(_read_processors(base))
         base_desc["load_time_dependencies"] = [*dependencies, *tokenizer_deps]
-        base_projection = _contract_projection(checkpoint_input, "checkpoint")
+        base_projection = _contract_projection(base, "checkpoint")
         contract_failures = _contract_failures(base_projection)
         section, benchmark_check = check_benchmark_requirements(
             base_desc,
@@ -989,21 +1024,36 @@ def _check_compatibility(
             # silently falling back to the brownfield checks.
             checks.append(_broken_contract_check(contract_failures))
         serialized = [check.as_dict() for check in checks]
-        return with_hub_sources(
-            with_producer(
-                {
-                    "status": combine_statuses(check.status for check in checks),
-                    "checks": serialized,
-                    "benchmark": section,
-                    "findings": [
-                        finding for check in serialized for finding in check["findings"]
-                    ],
-                    "setting_sources": {},
-                    "assumptions": [],
-                    "configuration": None,
-                }
-            )
-        )
+        bindings = section.get("stream_bindings")
+        req_cameras = set(resolved_requirements.get("cameras") or ())
+        setting_sources: dict[str, str | dict[str, str]] = {}
+        if isinstance(bindings, list):
+            cam_sources = {
+                item["producer_key"]: (
+                    "camera_map"
+                    if item["match_basis"] == "explicit"
+                    else f"contract:{item['match_basis']}"
+                )
+                for item in bindings
+                if item["direction"] == "observation"
+                and item["producer_key"] in req_cameras
+            }
+            if cam_sources:
+                setting_sources["camera_map"] = cam_sources
+        req_report: dict[str, object] = {
+            "status": combine_statuses(check.status for check in checks),
+            "checks": serialized,
+            "benchmark": section,
+            "findings": [
+                finding for check in serialized for finding in check["findings"]
+            ],
+            "setting_sources": setting_sources,
+            "assumptions": [],
+            "configuration": None,
+        }
+        if isinstance(bindings, list):
+            req_report["stream_bindings"] = bindings
+        return with_hub_sources(with_producer(req_report))
 
     assert dataset_input is not None
     evidence_ds_match = (
@@ -1088,8 +1138,8 @@ def _check_compatibility(
         )
         checks.append(profile_check)
 
-    base_projection = _contract_projection(checkpoint_input, "checkpoint")
-    data_projection = _contract_projection(dataset_input, "dataset")
+    base_projection = _contract_projection(base, "checkpoint")
+    data_projection = _contract_projection(data, "dataset")
     contract_failures = (
         *_contract_failures(base_projection),
         *_contract_failures(data_projection),
@@ -1342,6 +1392,10 @@ def _check_compatibility(
     }
     if benchmark_section is not None:
         report["benchmark"] = benchmark_section
+    if contract_compat is not None:
+        report["stream_bindings"] = serialize_stream_bindings(
+            contract_compat, ("input", "output")
+        )
     if is_trainer:
         report["target"] = _TRAINER_CANONICAL
     return with_hub_sources(with_producer(report))

@@ -33,6 +33,7 @@ __all__ = [
     "match_finding",
     "match_findings",
     "match_streams",
+    "serialize_stream_bindings",
 ]
 
 # The six-outcome compatibility lattice (§4.3), worst first. Combining
@@ -374,7 +375,9 @@ def _channel_labels(group):
     )
 
 
-def _compare_group_pair(comparison, consumer_group, producer_group, *, names=True):
+def _compare_group_pair(
+    comparison, consumer_group, producer_group, *, names=True, check_width=True
+):
     """One matched ``ChannelGroup`` pair (§4.3 vector rules)."""
     label = consumer_group.name or producer_group.name or "group"
 
@@ -435,16 +438,17 @@ def _compare_group_pair(comparison, consumer_group, producer_group, *, names=Tru
             "incompatible",
             issue=f"{label}: active {producer_group.active} vs {consumer_group.active}",
         )
-    if len(consumer_group.indices) != len(producer_group.indices):
-        comparison.record(
-            "incompatible",
-            issue=f"{label}: {len(producer_group.indices)} producer dims "
-            f"vs {len(consumer_group.indices)} consumer dims",
-        )
-    elif consumer_group.indices != producer_group.indices:
-        # Same group width at shifted offsets: slicing and repacking
-        # positions inside one vector needs no kinematic solver.
-        comparison.record("bridgeable_mechanical", "slice_groups")
+    if check_width:
+        if len(consumer_group.indices) != len(producer_group.indices):
+            comparison.record(
+                "incompatible",
+                issue=f"{label}: {len(producer_group.indices)} producer dims "
+                f"vs {len(consumer_group.indices)} consumer dims",
+            )
+        elif consumer_group.indices != producer_group.indices:
+            # Same group width at shifted offsets: slicing and repacking
+            # positions inside one vector needs no kinematic solver.
+            comparison.record("bridgeable_mechanical", "slice_groups")
     if not names:
         return
     producer_labels = _channel_labels(producer_group)
@@ -460,16 +464,32 @@ def _compare_group_pair(comparison, consumer_group, producer_group, *, names=Tru
 
 
 def _stream_level_group(stream):
-    """The stream-level semantics as one implicit group over all dimensions."""
+    """The stream-level semantics as one implicit group over all dimensions.
+
+    When a stream-level semantic facet is ``None`` and every active group
+    agrees on a single non-``None`` value, lift that unanimous value so a
+    stream-only peer can compare against it without comparing subgroup widths
+    against whole-stream width.
+    """
+    resolved = stream.resolved_groups()
+    active_groups = [group for group in resolved if group.active]
+
+    def effective(name):
+        value = getattr(stream, name)
+        if value is not None or not active_groups:
+            return value
+        values = {getattr(group, name) for group in active_groups}
+        return next(iter(values)) if len(values) == 1 else None
+
     return ChannelGroup(
         indices=tuple(range(stream.width)) if stream.width is not None else (),
-        quantity=stream.quantity,
-        intent=stream.intent,
-        unit=stream.unit,
-        mode=stream.mode,
-        orientation=stream.orientation,
-        gripper=stream.gripper,
-        sign=stream.sign,
+        quantity=effective("quantity"),
+        intent=effective("intent"),
+        unit=effective("unit"),
+        mode=effective("mode"),
+        orientation=effective("orientation"),
+        gripper=effective("gripper"),
+        sign=effective("sign"),
         active=True,
     )
 
@@ -537,27 +557,32 @@ def _compare_vectors(
                 ),
             )
         if consumer_groups and not producer_groups:
-            for consumer_group in consumer_groups:
-                _compare_group_pair(
-                    comparison,
-                    consumer_group,
-                    _stream_level_group(producer),
-                    names=False,
-                )
-        elif producer_groups and not consumer_groups:
-            for producer_group in producer_groups:
-                _compare_group_pair(
-                    comparison,
-                    _stream_level_group(consumer),
-                    producer_group,
-                    names=False,
-                )
-        else:
+            # Producer omitted per-group breakdown: compare stream-level
+            # semantics and aggregate width, and leave unverified subgroup
+            # semantics unknown instead of comparing subgroup width to whole
+            # vector width.
             _compare_group_pair(
                 comparison,
                 _stream_level_group(consumer),
                 _stream_level_group(producer),
                 names=False,
+                check_width=False,
+            )
+            comparison.record(
+                "unknown",
+                issue="per-group semantics undeclared on the producer",
+            )
+        else:
+            # Either neither side declares groups, or only the producer does
+            # (the consumer only requires aggregate width and stream-level
+            # semantics): compare stream-level semantics without slicing
+            # subgroups against the whole vector.
+            _compare_group_pair(
+                comparison,
+                _stream_level_group(consumer),
+                _stream_level_group(producer),
+                names=False,
+                check_width=False,
             )
 
 
@@ -1545,3 +1570,30 @@ def match_findings(compatibility):
         for match in report.matches
         if (finding := match_finding(match)) is not None
     )
+
+
+def serialize_stream_bindings(compatibility, directions):
+    """Serialize resolved stream bindings and required bridges for callers.
+
+    Every match across ``compatibility.reports`` is included -- including
+    ``direct_match`` bindings where :func:`match_finding` returns ``None`` --
+    so downstream adapters can auto-configure key maps and gate on required
+    bridges without scraping summary text.
+    """
+    entries = []
+    for direction, report in zip(directions, compatibility.reports, strict=True):
+        for match in report.matches:
+            entry: dict[str, object] = {
+                "direction": direction,
+                "producer_key": match.producer_key,
+                "consumer_key": match.consumer_key,
+                "outcome": match.outcome,
+                "match_basis": match.match_basis,
+                "bridges": list(match.bridges),
+            }
+            if match.detail is not None:
+                entry["detail"] = match.detail
+            if match.candidates:
+                entry["candidates"] = list(match.candidates)
+            entries.append(entry)
+    return entries

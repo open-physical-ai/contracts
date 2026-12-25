@@ -87,7 +87,10 @@ paitool curate ./my-checkpoint --contract contract.yaml --push-to-hub my-org/my-
 
 Once curated, `validate` fails on unknown keys, unsupported `schema_version`, or
 native contradictions, and `check-compatibility` resolves camera roles, vector
-groups, and action modes without manual `--camera-map` flags.
+groups, and action modes without manual `--camera-map` flags. Reading `README.md`
+`physical_ai_contract` overlays requires the `model-card` extra (`PyYAML`,
+included in `[hf]`); without PyYAML, `README.md` reports `model_card_not_inspected`
+(`unknown`) and compatibility falls back to brownfield checks.
 
 ### Artifact Inputs (Hub URIs and Local Directories)
 

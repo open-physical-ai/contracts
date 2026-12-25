@@ -131,6 +131,7 @@ def test_streams_are_frozen_and_to_dict_omits_unset_values():
     assert vector.to_dict()["groups"] == [
         {"name": "gripper", "indices": [6, 7], "active": True}
     ]
+    assert descriptor.to_dict()["schema_version"] == SCHEMA_VERSION
     assert descriptor.to_dict()["streams"]["action"]["kind"] == "vector"
     assert "embodiment" not in descriptor.to_dict()
     assert descriptor.to_dict()["coverage"] == {

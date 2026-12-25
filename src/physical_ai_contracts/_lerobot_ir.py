@@ -1344,27 +1344,31 @@ def _checkpoint_lineage(evidence, data, card, findings):
 # --- Entrypoints -------------------------------------------------------------
 
 
+def _as_evidence(artifact: ArtifactEvidence | Path | EvidenceView) -> EvidenceView:
+    return artifact if isinstance(artifact, EvidenceView) else EvidenceView(artifact)
+
+
 def project_lerobot_dataset(
-    artifact: ArtifactEvidence | Path,
+    artifact: ArtifactEvidence | Path | EvidenceView,
 ) -> ProjectedDescriptor[DatasetDescriptor]:
     """Project a LeRobot v3 dataset onto a :class:`DatasetDescriptor`."""
-    return _project_dataset(EvidenceView(artifact))
+    return _project_dataset(_as_evidence(artifact))
 
 
 def project_lerobot_checkpoint(
-    artifact: ArtifactEvidence | Path,
+    artifact: ArtifactEvidence | Path | EvidenceView,
 ) -> ProjectedDescriptor[ModelDescriptor]:
     """Project a LeRobot v0.7.0 checkpoint onto a :class:`ModelDescriptor`."""
-    return _project_checkpoint(EvidenceView(artifact))
+    return _project_checkpoint(_as_evidence(artifact))
 
 
 def project_lerobot(
-    artifact: ArtifactEvidence | Path,
+    artifact: ArtifactEvidence | Path | EvidenceView,
     *,
     kind: Literal["checkpoint", "dataset"] | None = None,
 ) -> ProjectedDescriptor[DatasetDescriptor | ModelDescriptor]:
     """Project a staged LeRobot artifact, detecting the layout when omitted."""
-    evidence = EvidenceView(artifact)
+    evidence = _as_evidence(artifact)
     if kind is None:
         candidates = [
             item for item, name in _PRIMARY.items() if evidence.knows_name(name)

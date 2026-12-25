@@ -3,27 +3,41 @@
 from collections.abc import Mapping
 from pathlib import Path
 
+from ._contract import _embodiment, _group
 from ._evidence import parse_json, read_small
-from ._matching import check_descriptors, match_finding
+from ._matching import check_descriptors, match_finding, serialize_stream_bindings
 from ._model import (
+    AxisConvention,
     CameraStream,
     ChannelGroup,
     Embodiment,
     EnvironmentDescriptor,
     LanguageStream,
+    Location,
+    MountKind,
     Normalization,
+    ReferenceMode,
+    Side,
     StreamRole,
     VectorStream,
 )
 from ._pi05 import _libero_padding
 from ._report import CheckResult, Finding, Status, combine_statuses
 
-_SUITES = {
-    # Grounded in the pinned LIBERO knowledge this library already carries:
-    # the AI2 harness's LIBERO camera roles, the LeRobot pi05 LIBERO training
-    # layout, and the LIBERO state/action conventions.
-    "libero_object": {
-        "suite": "libero_object",
+_LIBERO_SUITES = frozenset(
+    {
+        "libero_object",
+        "libero_spatial",
+        "libero_goal",
+        "libero_10",
+        "libero_90",
+    }
+)
+
+
+def _libero_suite(name):
+    return {
+        "suite": name,
         "cameras": {
             "agentview": [224, 224],
             "wrist": [224, 224],
@@ -33,8 +47,14 @@ _SUITES = {
         "action_mode": "delta",
         "chunk_size": 10,
         "load_time_dependencies": ["google/paligemma-3b-pt-224"],
-    },
-}
+    }
+
+
+# Grounded in the pinned LIBERO knowledge this library already carries:
+# the AI2 harness's LIBERO camera roles, the LeRobot pi05 LIBERO training
+# layout, and the LIBERO state/action conventions. All five standard
+# LIBERO suites share the same physical environment semantics.
+_SUITES = {name: _libero_suite(name) for name in sorted(_LIBERO_SUITES)}
 
 # The pinned pi05 LIBERO training layout: observation.images.image is the
 # agentview and observation.images.image2 the wrist view. Established only on
@@ -60,8 +80,22 @@ _REQUIREMENT_KEYS = frozenset(
         "chunk_size",
         "load_time_dependencies",
         "runner",
+        "environment",
     }
 )
+_ENVIRONMENT_KEYS = frozenset(
+    {
+        "embodiment",
+        "frame",
+        "axis_convention",
+        "state_mode",
+        "state_groups",
+        "action_groups",
+        "cameras",
+        "task_instruction",
+    }
+)
+_ENVIRONMENT_CAMERA_KEYS = frozenset({"location", "mount", "side", "role"})
 
 
 def resolve_requirements(value):
@@ -159,6 +193,7 @@ def _validated(data):
                 "Runner choice 'n_action_steps' must be a positive integer."
             )
         runner_data = dict(runner)
+    environment_data = _validate_environment(data.get("environment"))
     result = {
         "suite": suite.strip(),
         "cameras": camera_data,
@@ -168,6 +203,7 @@ def _validated(data):
         "chunk_size": _positive_int(data, "chunk_size"),
         "load_time_dependencies": dependencies,
         "runner": runner_data,
+        "environment": environment_data,
     }
     if not any(
         result[key] is not None
@@ -183,6 +219,114 @@ def _validated(data):
     ):
         raise ValueError("Requirements need at least one requirement or runner choice.")
     return result
+
+
+def _validate_environment(value):
+    if value is None:
+        return None
+    if not isinstance(value, Mapping):
+        raise TypeError("Requirement 'environment' must be an object.")
+    unknown = set(value) - _ENVIRONMENT_KEYS
+    if unknown:
+        raise ValueError(f"Unknown environment keys: {sorted(unknown)}.")
+    findings: list[Finding] = []
+    embodiment = None
+    if "embodiment" in value:
+        embodiment = _embodiment(
+            findings, value.get("embodiment"), "requirements.environment.embodiment"
+        )
+    frame = value.get("frame")
+    if frame is not None and (not isinstance(frame, str) or not frame.strip()):
+        raise ValueError("Environment 'frame' must be a nonempty string.")
+    axis = value.get("axis_convention")
+    if axis is not None and (not isinstance(axis, str) or axis not in AxisConvention):
+        raise ValueError(
+            f"Environment 'axis_convention' must be one of {sorted(AxisConvention)}."
+        )
+    state_mode = value.get("state_mode")
+    if state_mode is not None and (
+        not isinstance(state_mode, str) or state_mode not in ReferenceMode
+    ):
+        raise ValueError(
+            f"Environment 'state_mode' must be one of {sorted(ReferenceMode)}."
+        )
+    parsed_groups = {}
+    for key in ("state_groups", "action_groups"):
+        raw_groups = value.get(key)
+        if raw_groups is None:
+            parsed_groups[key] = ()
+            continue
+        if not isinstance(raw_groups, list):
+            raise TypeError(f"Environment {key!r} must be a list of group objects.")
+        groups = []
+        for idx, entry in enumerate(raw_groups):
+            group = _group(findings, entry, f"requirements.environment.{key}[{idx}]")
+            if group is not None:
+                groups.append(group)
+        parsed_groups[key] = tuple(groups)
+    if findings:
+        raise ValueError(
+            "; ".join(f"{f.source}: {f.detail or f.summary}" for f in findings)
+        )
+    cam_specs: dict[str, dict[str, str | None]] = {}
+    raw_cams = value.get("cameras")
+    if raw_cams is not None:
+        if not isinstance(raw_cams, Mapping):
+            raise TypeError("Environment 'cameras' must map camera names to objects.")
+        for cam_name, spec in raw_cams.items():
+            if not isinstance(cam_name, str) or not cam_name.strip():
+                raise ValueError("Environment camera names must be nonempty strings.")
+            if not isinstance(spec, Mapping):
+                raise TypeError(
+                    f"Environment camera {cam_name!r} must be an object of qualifiers."
+                )
+            bad = set(spec) - _ENVIRONMENT_CAMERA_KEYS
+            if bad:
+                raise ValueError(
+                    f"Unknown environment camera keys for {cam_name!r}: {sorted(bad)}."
+                )
+            for field, vocab in (
+                ("location", Location),
+                ("mount", MountKind),
+                ("side", Side),
+                ("role", StreamRole),
+            ):
+                item = spec.get(field)
+                if item is not None and (
+                    not isinstance(item, str) or item not in vocab
+                ):
+                    raise ValueError(
+                        f"Environment camera {cam_name!r} {field!r} must be one of {sorted(vocab)}."
+                    )
+            cam_specs[cam_name.strip()] = {
+                field: spec.get(field) for field in _ENVIRONMENT_CAMERA_KEYS
+            }
+    task_instruction = value.get("task_instruction")
+    if task_instruction is not None and type(task_instruction) is not bool:
+        raise ValueError("Environment 'task_instruction' must be a boolean.")
+    return {
+        "embodiment": embodiment,
+        "frame": frame.strip() if isinstance(frame, str) else None,
+        "axis_convention": axis,
+        "state_mode": state_mode,
+        "state_groups": parsed_groups["state_groups"],
+        "action_groups": parsed_groups["action_groups"],
+        "cameras": cam_specs,
+        "task_instruction": bool(task_instruction),
+    }
+
+
+def _is_libero_suite(requirements):
+    cameras = requirements["cameras"]
+    return (
+        requirements.get("environment") is None
+        and requirements["suite"] in _LIBERO_SUITES
+        and requirements["state_width"] == 8
+        and requirements["action_width"] == 7
+        and isinstance(cameras, Mapping)
+        and bool(cameras)
+        and set(cameras) <= {"agentview", "wrist"}
+    )
 
 
 def _libero_groups(action_mode):
@@ -236,9 +380,10 @@ def _environment_descriptor(requirements):
     Returns ``None`` unless the requirements express the full closed loop
     (cameras, state width, action width, and action mode): a partial
     environment cannot require every candidate input to bind, so the
-    brownfield checks stay in charge. Requirements matching the built-in
-    ``libero_object`` suite additionally carry its curated state and
-    action group semantics, the instruction stream, and frame conventions.
+    brownfield checks stay in charge. All five standard LIBERO suites
+    (regardless of runner choices or camera resolution) carry the curated
+    LIBERO embodiment, frame, and group semantics; custom benchmarks can
+    declare their own semantics via ``requirements["environment"]``.
     """
     cameras = requirements["cameras"]
     state_width = requirements["state_width"]
@@ -246,40 +391,62 @@ def _environment_descriptor(requirements):
     mode = requirements["action_mode"]
     if not (cameras and state_width and action_width and mode):
         return None
-    curated = requirements == resolve_requirements("libero_object")
-    embodiment = (
-        Embodiment(
+    env_spec = requirements.get("environment")
+    libero = _is_libero_suite(requirements)
+    if env_spec is not None:
+        embodiment = env_spec["embodiment"]
+        state_groups = env_spec["state_groups"]
+        action_groups = env_spec["action_groups"]
+        frame = env_spec["frame"]
+        axis = env_spec["axis_convention"]
+        state_mode = env_spec["state_mode"]
+        include_language = env_spec["task_instruction"]
+        camera_specs = env_spec["cameras"]
+    elif libero:
+        embodiment = Embodiment(
             platform="franka_panda", variant="libero_panda", morphology="single_arm"
         )
-        if curated
-        else None
-    )
-    state_groups, action_groups = _libero_groups(mode) if curated else ((), ())
-    frame = "base_link" if curated else None
-    axis = "ROS_FLU" if curated else None
+        state_groups, action_groups = _libero_groups(mode)
+        frame = "base_link"
+        axis = "ROS_FLU"
+        state_mode = "absolute"
+        include_language = True
+        camera_specs = {}
+    else:
+        embodiment = None
+        state_groups, action_groups = (), ()
+        frame = axis = state_mode = None
+        include_language = False
+        camera_specs = {}
     outputs: dict = {}
     for role, resolution in cameras.items():
-        location, mount = _ROLE_PLACEMENTS.get(role, (None, None))
+        default_loc, default_mount = _ROLE_PLACEMENTS.get(role, (None, None))
+        spec = camera_specs.get(role, {})
+        location = spec.get("location") or default_loc
+        mount = spec.get("mount") or default_mount
+        side = spec.get("side")
+        cam_role = spec.get("role") or (role if role in StreamRole else None)
         outputs[role] = CameraStream(
             resolution=tuple(resolution),
             channels=3,
             layout="HWC",
             color="rgb",
-            role=role if role in StreamRole else None,
+            role=cam_role,
             location=location,
             mount=mount,
+            side=side,
             normalization=Normalization(state="raw"),
         )
     outputs["observation.state"] = VectorStream(
         width=state_width,
         role="proprioception",
-        mode="absolute" if curated else None,
+        mode=state_mode,
         frame=frame,
         axis_convention=axis,
         normalization=Normalization(state="raw"),
         groups=state_groups,
     )
-    if curated:
+    if include_language:
         outputs["task_instruction"] = LanguageStream(
             role="task_instruction", format="raw_text"
         )
@@ -1079,6 +1246,10 @@ def check_benchmark_requirements(
         "policy_constraints": [result.as_dict() for result in policy],
         "runner_choices": [result.as_dict() for result in runner],
     }
+    if contract_compat is not None:
+        section["stream_bindings"] = serialize_stream_bindings(
+            contract_compat, ("observation", "action")
+        )
     findings = [
         finding
         for result in (*benchmark, *policy, *runner)

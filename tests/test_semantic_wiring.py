@@ -644,3 +644,226 @@ def test_curated_pair_establishes_action_semantics_from_contract_descriptor():
     assert changed["action_semantics"]["dataset_mode"]["value"] == "absolute"
     assert changed["action_semantics"]["checkpoint_mode"]["value"] == "delta"
     assert changed["status"] == "fail"
+    assert any(
+        b["direction"] == "input" and b["consumer_key"] == "observation.images.image"
+        for b in same["stream_bindings"]
+    )
+
+
+def test_custom_libero_requirements_with_runner_suite_or_256_cameras_pass_and_emit_bindings():
+    checkpoint = evidence(load("pi05_libero_checkpoint"))
+
+    # 1) Adding runner choices (EvalHub default n_action_steps=5) preserves LIBERO semantics.
+    with_runner = check_compatibility(
+        checkpoint,
+        requirements={
+            "suite": "libero_object",
+            "cameras": {"agentview": [224, 224], "wrist": [224, 224]},
+            "state_width": 8,
+            "action_width": 7,
+            "action_mode": "delta",
+            "chunk_size": 10,
+            "runner": {"n_action_steps": 5},
+        },
+    )
+    # All benchmark requirements pass (only the gated paligemma tokenizer in
+    # policy_constraints keeps the overall status 'unknown').
+    assert with_runner["status"] == "unknown"
+    req = {c["check_id"]: c for c in with_runner["benchmark"]["benchmark_requirements"]}
+    assert req["state_width"]["status"] == "pass"
+    assert req["action_width"]["status"] == "pass"
+    assert req["action_mode"]["status"] == "pass"
+    assert req["camera_role:agentview"]["status"] == "pass"
+    assert req["camera_role:wrist"]["status"] == "pass"
+    assert req["closed_loop"]["status"] == "pass"
+    assert req["chunk_size"]["status"] == "pass"
+
+    # Structured stream_bindings expose resolved keys and bridges (including direct matches).
+    bindings = with_runner["stream_bindings"]
+    assert bindings == with_runner["benchmark"]["stream_bindings"]
+    by_obs = {b["producer_key"]: b for b in bindings if b["direction"] == "observation"}
+    assert by_obs["agentview"]["consumer_key"] == "observation.images.image"
+    assert by_obs["agentview"]["match_basis"] == "qualifiers"
+    assert by_obs["agentview"]["bridges"] == ["rename", "transpose_layout", "resize"]
+    assert by_obs["wrist"]["consumer_key"] == "observation.images.image2"
+    assert by_obs["observation.state"]["outcome"] == "direct_match"
+    assert by_obs["observation.state"]["bridges"] == []
+    assert with_runner["setting_sources"]["camera_map"] == {
+        "agentview": "contract:qualifiers",
+        "wrist": "contract:qualifiers",
+    }
+
+    # 2) All standard LIBERO suites work as built-in names.
+    for suite in ("libero_spatial", "libero_goal", "libero_10", "libero_90"):
+        report = check_compatibility(checkpoint, requirements=suite)
+        req_map = {
+            c["check_id"]: c for c in report["benchmark"]["benchmark_requirements"]
+        }
+        assert req_map["state_width"]["status"] == "pass", suite
+        assert req_map["action_width"]["status"] == "pass", suite
+        assert req_map["action_mode"]["status"] == "pass", suite
+
+    # 3) 256x256 cameras pass cleanly and require NO resize bridge.
+    native_res = check_compatibility(
+        checkpoint,
+        requirements={
+            "suite": "libero_object",
+            "cameras": {"agentview": [256, 256], "wrist": [256, 256]},
+            "state_width": 8,
+            "action_width": 7,
+            "action_mode": "delta",
+            "chunk_size": 10,
+        },
+    )
+    assert native_res["status"] == "unknown"
+    req_256 = {
+        c["check_id"]: c for c in native_res["benchmark"]["benchmark_requirements"]
+    }
+    assert all(c["status"] == "pass" for c in req_256.values())
+    obs_256 = {
+        b["producer_key"]: b
+        for b in native_res["stream_bindings"]
+        if b["direction"] == "observation"
+    }
+    assert "resize" not in obs_256["agentview"]["bridges"]
+    assert "resize" not in obs_256["wrist"]["bridges"]
+
+    # 4) Custom non-LIBERO benchmark declares its own environment contract.
+    custom = check_compatibility(
+        checkpoint,
+        requirements={
+            "suite": "vlabench_single_arm",
+            "cameras": {"agentview": [256, 256], "wrist": [256, 256]},
+            "state_width": 8,
+            "action_width": 7,
+            "action_mode": "delta",
+            "environment": {
+                "embodiment": {
+                    "platform": "franka_panda",
+                    "morphology": "single_arm",
+                },
+                "frame": "base_link",
+                "axis_convention": "ROS_FLU",
+                "state_mode": "absolute",
+                "state_groups": [
+                    {
+                        "name": "ee_position",
+                        "indices": "0..2",
+                        "quantity": "ee_position",
+                        "unit": "m",
+                    },
+                    {
+                        "name": "ee_orientation",
+                        "indices": "3..5",
+                        "quantity": "ee_orientation",
+                        "unit": "rad",
+                        "orientation": "axis_angle",
+                    },
+                    {
+                        "name": "gripper",
+                        "indices": "6..7",
+                        "quantity": "gripper_opening",
+                        "unit": "m",
+                    },
+                ],
+                "action_groups": [
+                    {
+                        "name": "ee_position",
+                        "indices": "0..2",
+                        "quantity": "ee_position",
+                        "unit": "m",
+                        "mode": "delta",
+                    },
+                    {
+                        "name": "ee_orientation",
+                        "indices": "3..5",
+                        "quantity": "ee_orientation",
+                        "unit": "rad",
+                        "mode": "delta",
+                        "orientation": "axis_angle",
+                    },
+                    {
+                        "name": "gripper",
+                        "indices": [6],
+                        "quantity": "gripper_opening",
+                        "unit": "normalized",
+                        "mode": "absolute",
+                        "gripper": "binary_neg1_pos1_open_low",
+                    },
+                ],
+                "task_instruction": True,
+            },
+        },
+    )
+    assert custom["status"] == "unknown"
+    req_custom = {
+        c["check_id"]: c for c in custom["benchmark"]["benchmark_requirements"]
+    }
+    assert all(c["status"] == "pass" for c in req_custom.values())
+
+
+def test_broken_contract_fails_on_vllm_omni_and_vla_eval_targets():
+    def bad_version(contract):
+        contract["schema_version"] = "9.9.9"
+
+    broken = restage(load("pi05_libero_checkpoint"), bad_version)
+
+    vllm_report = check_compatibility(broken, target="vllm-omni@v0.34.0")
+    assert vllm_report["status"] == "fail"
+    assert any(
+        f["code"] == "unsupported_contract_version" for f in vllm_report["findings"]
+    )
+    assert any(
+        c["check_id"] == "semantic_contract" and c["status"] == "fail"
+        for c in vllm_report["checks"]
+    )
+
+    eval_report = check_compatibility(
+        broken,
+        target="vla-eval@9b9e6ec",
+        target_options={"benchmark": "libero_spatial"},
+    )
+    assert eval_report["status"] == "fail"
+    assert any(
+        f["code"] == "unsupported_contract_version" for f in eval_report["findings"]
+    )
+
+
+def test_validate_forwards_file_listing_to_semantic_contract_and_describe_has_schema_version(
+    tmp_path, monkeypatch
+):
+    from physical_ai_contracts import _lerobot_ir
+    from physical_ai_contracts._evidence import EvidenceView
+
+    sample = load("pi05_libero_checkpoint")
+    for name, value in sample["documents"].items():
+        path = tmp_path / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(
+            value if isinstance(value, str) else json.dumps(value), encoding="utf-8"
+        )
+
+    seen_views = []
+    real_project = _lerobot_ir.project_lerobot
+
+    def spy_project(artifact, *, kind=None):
+        seen_views.append(artifact)
+        return real_project(artifact, kind=kind)
+
+    monkeypatch.setattr(_lerobot_ir, "project_lerobot", spy_project)
+
+    listed = validate(
+        tmp_path,
+        file_listing=sample["paths"],
+        file_listing_complete=True,
+    )
+    semantic = next(c for c in listed["checks"] if c["check_id"] == "semantic_contract")
+    assert semantic["status"] == "pass"
+    assert len(seen_views) == 1
+    assert isinstance(seen_views[0], EvidenceView)
+    assert seen_views[0].evidence.file_listing_complete is True
+    assert set(seen_views[0].files) == set(sample["paths"])
+
+    # describe()["descriptor"] always carries schema_version for persistence.
+    desc = describe(tmp_path)
+    assert desc["descriptor"]["schema_version"] == "0.1.0"

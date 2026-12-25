@@ -575,8 +575,15 @@ class LatentStream(Stream):
 # --- Top-level descriptors -------------------------------------------------
 
 
+class _DescriptorMixin(_JsonMixin):
+    """Top-level descriptors serialize with their semantic model schema_version."""
+
+    def to_dict(self):
+        return {"schema_version": SCHEMA_VERSION, **_to_json(self)}
+
+
 @dataclass(frozen=True)
-class DatasetDescriptor(_JsonMixin):
+class DatasetDescriptor(_DescriptorMixin):
     """A recorded or generated dataset with directionless streams."""
 
     identity: ArtifactIdentity | None = None
@@ -588,7 +595,7 @@ class DatasetDescriptor(_JsonMixin):
 
 
 @dataclass(frozen=True)
-class ModelDescriptor(_JsonMixin):
+class ModelDescriptor(_DescriptorMixin):
     """A trained checkpoint or exported model artifact."""
 
     identity: ArtifactIdentity | None = None
@@ -613,7 +620,7 @@ class RuntimeInfo(_JsonMixin):
 
 
 @dataclass(frozen=True)
-class ServingDescriptor(_JsonMixin):
+class ServingDescriptor(_DescriptorMixin):
     """An instantiated serving system as seen by clients."""
 
     name: str | None = None
@@ -628,7 +635,7 @@ class ServingDescriptor(_JsonMixin):
 
 
 @dataclass(frozen=True)
-class EnvironmentDescriptor(_JsonMixin):
+class EnvironmentDescriptor(_DescriptorMixin):
     """A robot controller, simulator, or benchmark suite."""
 
     name: str | None = None
