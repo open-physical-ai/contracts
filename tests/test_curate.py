@@ -1209,7 +1209,7 @@ def test_curate_source_dataset_suggests_revision_and_derivation(tmp_path, monkey
     )
     by_path = {s.path: s for s in plan.suggestions}
     assert by_path["revisions.HuggingFaceVLA/libero"].value == sha
-    assert by_path["derivations.HuggingFaceVLA/libero"].value == "curation"
+    assert by_path["derivations.HuggingFaceVLA/libero"].value == "duplication"
 
     build = partial(
         build_curated_card,
@@ -1222,6 +1222,6 @@ def test_curate_source_dataset_suggests_revision_and_derivation(tmp_path, monkey
     )
     assert result is not None
     assert result.contract["revisions"] == {"HuggingFaceVLA/libero": sha}
-    assert result.contract["derivations"] == {"HuggingFaceVLA/libero": "curation"}
+    assert result.contract["derivations"] == {"HuggingFaceVLA/libero": "duplication"}
     assert _semantic(result.validation)["status"] == "pass"
     assert "source_datasets:\n- HuggingFaceVLA/libero" in result.card_text

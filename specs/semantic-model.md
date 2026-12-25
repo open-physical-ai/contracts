@@ -290,7 +290,7 @@ Captures artifact provenance (per `GLOSSARY.md` *Artifact lineage*). A lineage l
 | `relation` | `finetune \| quantized \| adapter \| merge \| null` | Relationship to `base_model`. |
 | `datasets` | `list[VersionedRef]` | Training or fine-tuning datasets (`{locator, revision?}`). |
 | `source_datasets` | `list[VersionedRef]` | Upstream datasets for a curated, augmented, or converted dataset. |
-| `derived_from` | `list[{locator, revision?, operation}]` | General provenance entries (`operation` in `curation`, `augmentation`, `conversion`, `training`, `fine_tuning`, `compression`). |
+| `derived_from` | `list[{locator, revision?, operation}]` | General provenance entries (`operation` in `duplication`, `curation`, `augmentation`, `conversion`, `training`, `fine_tuning`, `compression`). |
 
 ---
 

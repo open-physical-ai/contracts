@@ -119,7 +119,7 @@ physical_ai_contract:
     <repo_id_or_locator>: <commit_sha>
 
   derivations:                    # optional derivation operation for locators declared in HF top-level or native lineage
-    <repo_id_or_locator>: curation | augmentation | conversion | training | fine_tuning | compression
+    <repo_id_or_locator>: duplication | curation | augmentation | conversion | training | fine_tuning | compression
 
   streams:
     <native_feature_key>:
@@ -195,7 +195,7 @@ Readers apply these deterministic rules when projecting LeRobot files + `physica
 ### 4.4 Merge Precedence and Conflict Rules
 
 1. **Native files own structure** (stream keys, `shape`, `dtype`, `chunk_size`, `n_action_steps`, `n_obs_steps`, `normalization_mapping`, processor steps, stats sidecars).
-2. **HF top-level keys own bare lineage relationships** (`base_model`, `base_model_relation`, `datasets`, `source_datasets`); `revisions:` attaches commit SHAs to those declared locators (and to native load dependencies such as tokenizers or PEFT bases), and `derivations:` attaches `Lineage.derived_from` operations (`curation`, `augmentation`, `conversion`, `training`, `fine_tuning`, `compression`) to declared lineage locators.
+2. **HF top-level keys own bare lineage relationships** (`base_model`, `base_model_relation`, `datasets`, `source_datasets`); `revisions:` attaches commit SHAs to those declared locators (and to native load dependencies such as tokenizers or PEFT bases), and `derivations:` attaches `Lineage.derived_from` operations (`duplication`, `curation`, `augmentation`, `conversion`, `training`, `fine_tuning`, `compression`) to declared lineage locators.
 3. **`physical_ai_contract` supplies missing semantics** (`embodiment`, stream location/side/role, `frame`/`axis_convention`, `groups`, `constraints`, `revisions`, `derivations`, and `rate_hz` when native files omit it).
 4. **Conflicts fail loud.** Readers emit a `fail` finding (`contract_native_conflict`) if `physical_ai_contract` names a stream absent from native features, pins a locator in `revisions:` or `derivations:` that is not declared in HF top-level keys or native files, defines `indices` outside the native vector width, or contradicts a native declaration (such as declaring a different `rate_hz` than `meta/info.json#/fps`, or a different revision than `train_config.json`).
 5. **Unknown keys or unsupported `schema_version` fail loud.** Reject unknown keys inside `physical_ai_contract` so typos cannot hide.

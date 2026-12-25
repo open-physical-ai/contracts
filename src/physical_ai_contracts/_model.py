@@ -203,7 +203,15 @@ LoadRelationship = frozenset(
 )
 LineageRelation = frozenset({"finetune", "quantized", "adapter", "merge"})
 DerivationOperation = frozenset(
-    {"curation", "augmentation", "conversion", "training", "fine_tuning", "compression"}
+    {
+        "duplication",
+        "curation",
+        "augmentation",
+        "conversion",
+        "training",
+        "fine_tuning",
+        "compression",
+    }
 )
 # Absent-input behavior (semantic-model.md, common Stream fields).
 AbsentBehavior = frozenset({"omit", "zero_mask", "black_frame_mask"})

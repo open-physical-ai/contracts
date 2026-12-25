@@ -865,6 +865,7 @@ def _revision_suggestions(descriptor, staged, extra_locators=()):
 
 def _derivation_suggestions(descriptor, extra_source_datasets=()):
     lineage = descriptor.lineage
+    self_repo = _repo_id(descriptor)
     declared_ops = (
         {ref.locator for ref in lineage.derived_from if ref.operation is not None}
         if lineage is not None
@@ -879,12 +880,14 @@ def _derivation_suggestions(descriptor, extra_source_datasets=()):
     out = []
     for locator in sources:
         if locator not in declared_ops:
+            operation = "duplication" if locator == self_repo else "curation"
             out.append(
                 Suggestion(
                     f"derivations.{locator}",
-                    "curation",
+                    operation,
                     "record how this dataset derives from source_datasets "
-                    "(curation, augmentation, or conversion; specs/mappings/lerobot.md §4.2)",
+                    "(duplication, curation, augmentation, or conversion; "
+                    "specs/mappings/lerobot.md §4.2)",
                 )
             )
     return out
