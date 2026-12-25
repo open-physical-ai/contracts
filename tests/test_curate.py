@@ -1159,3 +1159,40 @@ def test_cli_curate_push_defaults_the_commit_message(tmp_path, capsys, monkeypat
         "Update README.md with physical_ai_contract metadata"
     )
     assert call["revision"] is None
+
+
+def test_curate_wizard_formats_blocks_with_spacing_and_optional_color(
+    tmp_path, capsys, monkeypatch
+):
+    sample = load("pi05_libero_checkpoint")
+    artifact = _greenfield(sample)
+    plan = analyze_curation(artifact, kind="checkpoint")
+    build = partial(build_curated_card, artifact, kind="checkpoint")
+
+    plain_err = io.StringIO()
+    _curate_wizard(plan, build, input_fn=_Replies(), err_stream=plain_err, color=False)
+    plain = plain_err.getvalue()
+    assert "\033[" not in plain
+    assert "── Embodiment " in plain
+    assert "[1/" in plain
+    # Vector groups render one group per indented line instead of a single JSON blob.
+    assert "  groups:\n" in plain
+    assert "\n\n[2/" in plain
+
+    colored_err = io.StringIO()
+    _curate_wizard(plan, build, input_fn=_Replies(), err_stream=colored_err, color=True)
+    colored = colored_err.getvalue()
+    assert "\033[1;36m── Embodiment " in colored
+    assert "\033[32m" in colored
+    assert "\033[33m" in colored
+
+    # CLI --no-color disables ANSI output even when stderr is a TTY.
+    root = _checkpoint_dir(tmp_path, sample, readme=_greenfield_readme(sample))
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+    monkeypatch.setattr(sys.stderr, "isatty", lambda: True)
+    monkeypatch.setattr("builtins.input", _Replies())
+    out = tmp_path / "curated.md"
+    assert main(["curate", str(root), "--no-color", "--output", str(out)]) == 0
+    captured = capsys.readouterr()
+    assert "\033[" not in captured.err
+    assert "\033[" not in out.read_text(encoding="utf-8")

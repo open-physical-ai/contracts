@@ -733,55 +733,146 @@ def _default_curate_input():
     return echo_input
 
 
-def _curate_wizard(plan, build, *, input_fn=None, err_stream=None):
+def _style(text: str, code: str, *, color: bool) -> str:
+    return f"\033[{code}m{text}\033[0m" if color else text
+
+
+def _use_err_color(args, stream=None) -> bool:
+    target = sys.stderr if stream is None else stream
+    return (
+        not getattr(args, "no_color", False)
+        and target.isatty()
+        and not os.environ.get("NO_COLOR")
+    )
+
+
+def _curate_section_header(label: str, *, color: bool) -> str:
+    bar = "─" * max(4, 52 - len(label))
+    return _style(f"── {label} {bar}", "1;36", color=color)
+
+
+def _format_curate_value(value) -> list[str]:
+    """Render a suggestion value as compact, readable indented lines."""
+    if isinstance(value, Mapping):
+        lines: list[str] = []
+        for key, item in value.items():
+            if (
+                isinstance(item, list)
+                and item
+                and all(isinstance(entry, Mapping) for entry in item)
+            ):
+                lines.append(f"{key}:")
+                for entry in item:
+                    pairs = ", ".join(
+                        f"{ek}: {json.dumps(ev, default=str)}"
+                        for ek, ev in entry.items()
+                    )
+                    lines.append(f"  - {{{pairs}}}")
+            elif isinstance(item, (list, Mapping)):
+                lines.append(f"{key}: {json.dumps(item, default=str)}")
+            else:
+                lines.append(f"{key}: {item}")
+        return lines
+    if (
+        isinstance(value, list)
+        and value
+        and all(isinstance(entry, Mapping) for entry in value)
+    ):
+        return [
+            "- {"
+            + ", ".join(
+                f"{ek}: {json.dumps(ev, default=str)}" for ek, ev in entry.items()
+            )
+            + "}"
+            for entry in value
+        ]
+    return [str(value)]
+
+
+def _curate_wizard(plan, build, *, input_fn=None, err_stream=None, color=None):
     """Collect confirmed contract answers interactively; ``None`` = canceled.
 
     Walks the plan's suggestions (and any uncovered missing fields) category
-    by category, showing each value with its basis. ``input_fn`` and
-    ``err_stream`` are injectable for deterministic testing; prompts always
-    render on the error stream so stdout stays reserved for the card.
-    ``build`` turns the confirmed answers into a :class:`CuratedCardResult`;
-    the minimized overlay preview is shown before the explicit final
-    confirmation.
+    by category, showing each value with its basis, vertical spacing, and
+    TTY-conditional ANSI colors. ``input_fn`` and ``err_stream`` are
+    injectable for deterministic testing; prompts always render on the error
+    stream so stdout stays reserved for the card. ``build`` turns the
+    confirmed answers into a :class:`CuratedCardResult`; the minimized
+    overlay preview is shown before the explicit final confirmation.
     """
     if err_stream is None:
         err_stream = sys.stderr
     if input_fn is None:
         input_fn = _default_curate_input()
+    if color is None:
+        color = err_stream.isatty() and not os.environ.get("NO_COLOR")
 
     def say(text=""):
         print(text, file=err_stream)
 
-    def ask(prompt):
-        print(prompt, end="", file=err_stream, flush=True)
-        return input_fn(prompt)
+    def ask(plain_prompt, display_prompt=None):
+        shown = plain_prompt if display_prompt is None else display_prompt
+        print(shown, end="", file=err_stream, flush=True)
+        return input_fn(plain_prompt)
 
     stream_keys = _plan_streams(plan)
-    say(f"Curating {plan.kind}: {len(stream_keys)} native stream(s).")
+    say(
+        _style(
+            f"Curating {plan.kind}: {len(stream_keys)} native stream(s).",
+            "1",
+            color=color,
+        )
+    )
     if plan.existing_contract is not None:
         say(
-            "An existing physical_ai_contract block was found; "
-            "its declarations are pre-selected below."
+            _style(
+                "An existing physical_ai_contract block was found; "
+                "its declarations are pre-selected below.",
+                "2",
+                color=color,
+            )
         )
-    say("Missing semantic fields:")
-    for name in plan.missing_fields:
-        say(f"  {name}")
+    if plan.missing_fields:
+        say()
+        say(
+            _style(
+                f"Missing semantic fields ({len(plan.missing_fields)}):",
+                "2",
+                color=color,
+            )
+        )
+        say(_style("  " + ", ".join(plan.missing_fields), "2", color=color))
 
+    grouped = _curate_items(plan, stream_keys)
+    total = sum(len(items) for _, items in grouped)
+    step = 0
     answers: dict[str, object] = {"streams": {}, "revisions": {}, "constraints": []}
-    for category, items in _curate_items(plan, stream_keys):
-        say(f"{_CURATE_LABELS.get(category, category)}:")
+    for category, items in grouped:
+        say()
+        say(_curate_section_header(_CURATE_LABELS.get(category, category), color=color))
         for path, value, basis in items:
+            step += 1
+            say()
+            counter = _style(f"[{step}/{total}]", "2", color=color)
+            say(f"{counter} {_style(path, '1', color=color)}")
             if value is None:
-                reply = ask(f"{path}: type a value or '-' to skip: ").strip()
+                plain = f"{path}: type a value or '-' to skip: "
+                shown = _style("  > type a value or '-' to skip: ", "33", color=color)
+                reply = ask(plain, shown).strip()
                 if not reply or reply == "-":
                     continue
                 confirmed = _parse_curate_value(reply)
             else:
-                say(f"  {path} = {json.dumps(value, default=str)}")
-                say(f"    basis: {basis}")
-                reply = ask(
-                    f"{path}: [Enter] accept, type an override, or '-' to skip: "
-                ).strip()
+                for line in _format_curate_value(value):
+                    say(_style(f"  {line}", "32", color=color))
+                say(_style(f"  basis: {basis}", "2", color=color))
+                plain = f"{path}: [Enter] accept, type an override, or '-' to skip: "
+                shown = _style(
+                    "  > [Enter] accept · YAML override · '-' skip: ",
+                    "33",
+                    color=color,
+                )
+                reply = ask(plain, shown).strip()
                 if reply == "-":
                     continue
                 confirmed = value if not reply else _parse_curate_value(reply)
@@ -789,20 +880,37 @@ def _curate_wizard(plan, build, *, input_fn=None, err_stream=None):
 
     cleaned = {key: value for key, value in answers.items() if value}
     result = build(cleaned)
-    say("Minimized physical_ai_contract overlay:")
+    say()
+    say(
+        _curate_section_header(
+            "Preview: minimized physical_ai_contract",
+            color=color,
+        )
+    )
+    say()
     for line in _curate_yaml(result.contract).splitlines():
-        say(f"  {line}")
-    say(_curate_summary_line(result.validation))
-    if ask("Apply and emit curated README.md? [y/N] ").strip().lower() not in (
+        say(_style(f"  {line}", "32", color=color))
+    say()
+    say(_curate_summary_line(result.validation, color=color))
+    say()
+    plain_confirm = "Apply and emit curated README.md? [y/N] "
+    shown_confirm = _style(f"  > {plain_confirm}", "1;33", color=color)
+    if ask(plain_confirm, shown_confirm).strip().lower() not in (
         "y",
         "yes",
     ):
-        say("Canceled; nothing was written or pushed.")
+        say(_style("Canceled; nothing was written or pushed.", "2", color=color))
         return None
     return result
 
 
-def _curate_summary_line(validation):
+def _curate_summary_line(validation, *, color=False):
+    status_codes = {"pass": "32", "fail": "31", "unknown": "33"}
+
+    def fmt(status):
+        code = status_codes.get(status)
+        return _style(status, code, color=color) if code else status
+
     semantic = next(
         (
             check
@@ -811,9 +919,9 @@ def _curate_summary_line(validation):
         ),
         None,
     )
-    line = f"Validation status: {validation['status']}"
+    line = f"Validation status: {fmt(validation['status'])}"
     if semantic is not None:
-        line += f"; semantic_contract: {semantic['status']}"
+        line += f"; semantic_contract: {fmt(semantic['status'])}"
     return line
 
 
@@ -850,6 +958,7 @@ def _curate_command(args):
         "tags": args.tag,
         "offline": args.offline,
     }
+    err_color = _use_err_color(args)
     if args.contract is not None:
         answers = _load_contract_answers(args.contract)
         try:
@@ -857,7 +966,7 @@ def _curate_command(args):
         except ContractAnswerError as exc:
             print(str(exc), file=sys.stderr)
             return None, None, 1
-        print(_curate_summary_line(result.validation), file=sys.stderr)
+        print(_curate_summary_line(result.validation, color=err_color), file=sys.stderr)
     else:
         if not sys.stdin.isatty():
             raise ValueError(
@@ -867,7 +976,7 @@ def _curate_command(args):
         plan = analyze_curation(args.root, kind=args.kind, offline=args.offline)
         build = partial(build_curated_card, args.root, **build_kwargs)
         try:
-            result = _curate_wizard(plan, build)
+            result = _curate_wizard(plan, build, color=err_color)
         except ContractAnswerError as exc:
             print(str(exc), file=sys.stderr)
             return None, None, 1
@@ -1253,6 +1362,11 @@ def main(argv=None):
     curate.add_argument(
         "--target-revision",
         help="Branch to commit to (only valid with --push-to-hub)",
+    )
+    curate.add_argument(
+        "--no-color",
+        action="store_true",
+        help="Disable colored terminal wizard output",
     )
     curate.set_defaults(handler=_curate_command)
 
