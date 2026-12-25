@@ -622,3 +622,25 @@ def test_benchmark_contract_path_surfaces_failed_state_binding_as_fail():
         for finding in required["state_width"]["findings"]
     )
     assert report["status"] == "fail"
+
+
+def test_curated_pair_establishes_action_semantics_from_contract_descriptor():
+    checkpoint = evidence(load("pi05_libero_checkpoint"))
+    dataset = evidence(load("libero_dataset"))
+
+    same = check_compatibility(checkpoint, dataset)
+    assert same["action_semantics"]["status"] == "unchanged"
+    assert same["action_semantics"]["checkpoint_mode"]["value"] == "delta"
+    assert same["action_semantics"]["checkpoint_mode"]["inferred"] is False
+    assert same["action_semantics"]["dataset_mode"]["value"] == "delta"
+    assert same["action_semantics"]["dataset_mode"]["inferred"] is False
+
+    def set_absolute(contract):
+        contract["streams"]["action"]["mode"] = "absolute"
+
+    changed = check_compatibility(
+        checkpoint, restage(load("libero_dataset"), set_absolute)
+    )
+    assert changed["action_semantics"]["dataset_mode"]["value"] == "absolute"
+    assert changed["action_semantics"]["checkpoint_mode"]["value"] == "delta"
+    assert changed["status"] == "fail"

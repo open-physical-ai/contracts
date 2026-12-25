@@ -17,7 +17,7 @@ from ._curate import (
     build_curated_card,
     push_curated_card,
 )
-from ._evidence import parse_json, read_small
+from ._evidence import ArtifactResolutionError, parse_json, read_small
 from ._export import (
     DEFAULT_OCI_PREFIX,
     _export_oci_annotations,
@@ -1389,7 +1389,10 @@ def main(argv=None):
 
     try:
         report, print_text, exit_code = args.handler(args)
-    except (OSError, TypeError, ValueError, RecursionError) as exc:
+    except (ArtifactResolutionError, OSError) as exc:
+        print(f"{parser.prog}: error: {exc}", file=sys.stderr)
+        raise SystemExit(2) from None
+    except (TypeError, ValueError, RecursionError) as exc:
         parser.error(str(exc))
 
     if report is None:

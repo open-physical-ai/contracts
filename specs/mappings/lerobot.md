@@ -92,7 +92,7 @@ Entries in `config.json#/input_features` map to `ModelDescriptor.inputs`; entrie
 4. **Never add custom keys to `config.json`.** Strict `draccus` loaders reject them.
 5. **Preserve existing card content.** Adding or updating `physical_ai_contract` leaves unrelated frontmatter keys and Markdown body text intact.
 
-*(Verification note: `huggingface_hub`'s `CardData` preserves custom top-level YAML keys locally; confirm zero Hub-side push warnings against a live Hugging Face sandbox repository before freezing v0.1.0.)*
+*(Verified `2026-12-25` against live Hugging Face Hub dataset and model repositories: `huggingface_hub` and the Hub server-side YAML parser preserve the `physical_ai_contract` block intact in `card_data`.)*
 
 ### 4.2 Frontmatter Schema (`physical_ai_contract`, v0.1.0)
 
