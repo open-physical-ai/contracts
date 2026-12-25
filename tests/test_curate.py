@@ -1225,3 +1225,43 @@ def test_curate_source_dataset_suggests_revision_and_derivation(tmp_path, monkey
     assert result.contract["derivations"] == {"HuggingFaceVLA/libero": "duplication"}
     assert _semantic(result.validation)["status"] == "pass"
     assert "source_datasets:\n- HuggingFaceVLA/libero" in result.card_text
+
+
+def test_cli_curate_push_http_errors_omit_usage_banner(tmp_path, capsys, monkeypatch):
+    import huggingface_hub
+
+    sample = load("pi05_libero_checkpoint")
+    root = _checkpoint_dir(tmp_path, sample, readme=_greenfield_readme(sample))
+    answers = tmp_path / "answers.json"
+    answers.write_text(json.dumps(contract_of(sample)), encoding="utf-8")
+
+    class _HttpError(OSError):
+        def __init__(self, status_code):
+            super().__init__(f"{status_code} Client Error")
+            self.response = type("Response", (), {"status_code": status_code})()
+
+    for code, expected_hint in (
+        (403, "403 Forbidden"),
+        (404, "404 Not Found"),
+    ):
+
+        class _FailingApi:
+            def upload_file(self, status=code, **kwargs):
+                raise _HttpError(status)
+
+        monkeypatch.setattr(huggingface_hub, "HfApi", _FailingApi)
+        with pytest.raises(SystemExit) as exc:
+            main(
+                [
+                    "curate",
+                    str(root),
+                    "--contract",
+                    str(answers),
+                    "--push-to-hub",
+                    "acme/policy",
+                ]
+            )
+        assert exc.value.code == 2
+        err = capsys.readouterr().err
+        assert expected_hint in err
+        assert "usage:" not in err

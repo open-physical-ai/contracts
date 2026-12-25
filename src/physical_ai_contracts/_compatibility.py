@@ -221,8 +221,8 @@ def _training_history(base, data, repo_id, revision, comparison):
     }
 
 
-def _action_mode(report):
-    return next(
+def _action_mode(report, projection=None):
+    feature_mode = next(
         (
             feature.get("semantics", {}).get("action_mode")
             for feature in report["features"]
@@ -230,6 +230,27 @@ def _action_mode(report):
         ),
         None,
     )
+    if (
+        isinstance(feature_mode, dict)
+        and feature_mode.get("source") == "caller:action_mode"
+    ):
+        return feature_mode
+    if projection is not None:
+        descriptor = projection.descriptor
+        pool = (
+            descriptor.streams
+            if isinstance(descriptor, DatasetDescriptor)
+            else descriptor.outputs
+        )
+        action = pool.get("action")
+        mode = getattr(action, "mode", None)
+        if mode in ("delta", "absolute"):
+            return {
+                "value": mode,
+                "inferred": False,
+                "source": "README.md#/physical_ai_contract/streams/action/mode",
+            }
+    return feature_mode
 
 
 def _preserves_dataset_mode(evidence, config, mode):
@@ -284,8 +305,18 @@ def _preserves_dataset_mode(evidence, config, mode):
     )
 
 
-def _action_preservation(base_report, dataset_report, evidence, native, status):
-    before, recorded = _action_mode(base_report), _action_mode(dataset_report)
+def _action_preservation(
+    base_report,
+    dataset_report,
+    evidence,
+    native,
+    status,
+    *,
+    base_projection=None,
+    data_projection=None,
+):
+    before = _action_mode(base_report, base_projection)
+    recorded = _action_mode(dataset_report, data_projection)
     after = None
     if (
         status == "pass"
@@ -1292,7 +1323,17 @@ def _check_compatibility(
             _compare_summaries(base_stats, dataset_stats),
         ),
         "action_semantics": _action_preservation(
-            base_desc, data_desc, base, native_base, status
+            base_desc,
+            data_desc,
+            base,
+            native_base,
+            status,
+            base_projection=base_projection
+            if _usable_contract(base_projection)
+            else None,
+            data_projection=data_projection
+            if _usable_contract(data_projection)
+            else None,
         ),
         "findings": all_findings,
         "setting_sources": setting_sources,

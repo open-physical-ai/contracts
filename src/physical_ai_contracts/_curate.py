@@ -1269,14 +1269,34 @@ def push_curated_card(
                 "Install the 'hf' extra to push curated cards to the Hugging Face Hub."
             ) from exc
         api = HfApi()
-    result = api.upload_file(
-        path_or_fileobj=card_text.encode("utf-8"),
-        path_in_repo="README.md",
-        repo_id=repo_id,
-        repo_type="dataset" if kind == "dataset" else "model",
-        commit_message=commit_message,
-        revision=revision,
-    )
+    repo_type = "dataset" if kind == "dataset" else "model"
+    try:
+        result = api.upload_file(
+            path_or_fileobj=card_text.encode("utf-8"),
+            path_in_repo="README.md",
+            repo_id=repo_id,
+            repo_type=repo_type,
+            commit_message=commit_message,
+            revision=revision,
+        )
+    except Exception as exc:
+        response = getattr(exc, "response", None)
+        status = getattr(response, "status_code", None)
+        if status == 403:
+            raise ArtifactResolutionError(
+                f"Could not upload README.md to {repo_id!r} (403 Forbidden): "
+                "check token write permissions or unset a read-only HF_TOKEN."
+            ) from exc
+        if status == 404:
+            raise ArtifactResolutionError(
+                f"Could not upload README.md to {repo_id!r} (404 Not Found): "
+                f"confirm the {repo_type} repository exists and you have access."
+            ) from exc
+        if isinstance(exc, OSError) or status is not None:
+            raise ArtifactResolutionError(
+                f"Could not upload README.md to {repo_id!r}: {exc}"
+            ) from exc
+        raise
     # huggingface_hub >= 0.32 returns a CommitInfo; older versions and
     # injected fakes return the commit URL (or something str()-able).
     commit_url = getattr(result, "commit_url", None)
