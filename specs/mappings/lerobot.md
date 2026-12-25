@@ -118,6 +118,9 @@ physical_ai_contract:
   revisions:                      # optional commit pins for locators declared in HF top-level keys or native files
     <repo_id_or_locator>: <commit_sha>
 
+  derivations:                    # optional derivation operation for locators declared in HF top-level or native lineage
+    <repo_id_or_locator>: curation | augmentation | conversion | training | fine_tuning | compression
+
   streams:
     <native_feature_key>:
       kind: image | depth | vector | language | latent   # omit unless overriding native type
@@ -192,9 +195,9 @@ Readers apply these deterministic rules when projecting LeRobot files + `physica
 ### 4.4 Merge Precedence and Conflict Rules
 
 1. **Native files own structure** (stream keys, `shape`, `dtype`, `chunk_size`, `n_action_steps`, `n_obs_steps`, `normalization_mapping`, processor steps, stats sidecars).
-2. **HF top-level keys own bare lineage relationships** (`base_model`, `base_model_relation`, `datasets`, `source_datasets`); `revisions:` attaches commit SHAs to those declared locators (and to native load dependencies such as tokenizers or PEFT bases).
-3. **`physical_ai_contract` supplies missing semantics** (`embodiment`, stream location/side/role, `frame`/`axis_convention`, `groups`, `constraints`, `revisions`, and `rate_hz` when native files omit it).
-4. **Conflicts fail loud.** Readers emit a `fail` finding (`contract_native_conflict`) if `physical_ai_contract` names a stream absent from native features, pins a locator in `revisions:` that is not declared in HF top-level keys or native files, defines `indices` outside the native vector width, or contradicts a native declaration (such as declaring a different `rate_hz` than `meta/info.json#/fps`, or a different revision than `train_config.json`).
+2. **HF top-level keys own bare lineage relationships** (`base_model`, `base_model_relation`, `datasets`, `source_datasets`); `revisions:` attaches commit SHAs to those declared locators (and to native load dependencies such as tokenizers or PEFT bases), and `derivations:` attaches `Lineage.derived_from` operations (`curation`, `augmentation`, `conversion`, `training`, `fine_tuning`, `compression`) to declared lineage locators.
+3. **`physical_ai_contract` supplies missing semantics** (`embodiment`, stream location/side/role, `frame`/`axis_convention`, `groups`, `constraints`, `revisions`, `derivations`, and `rate_hz` when native files omit it).
+4. **Conflicts fail loud.** Readers emit a `fail` finding (`contract_native_conflict`) if `physical_ai_contract` names a stream absent from native features, pins a locator in `revisions:` or `derivations:` that is not declared in HF top-level keys or native files, defines `indices` outside the native vector width, or contradicts a native declaration (such as declaring a different `rate_hz` than `meta/info.json#/fps`, or a different revision than `train_config.json`).
 5. **Unknown keys or unsupported `schema_version` fail loud.** Reject unknown keys inside `physical_ai_contract` so typos cannot hide.
 
 ---
@@ -406,4 +409,4 @@ Every field placed under `physical_ai_contract` tracks an upstream specification
 | Control frequency (`rate_hz`) on checkpoints | LeRobot `config.json` | Persist dataset `fps` / target control rate into policy config at export. |
 | Optional/masked camera slots (`optional`, `absent_behavior`) | LeRobot `config.json` | Declare optional pad slots in config rather than hardcoding in policy classes. |
 | Embodiment (`platform`, `variant`, `kinematics_ref`, `symbol_namespace`) | LeRobot `meta/info.json` + HF `modelcard.md` / `datasetcard.md` | Structured robotics embodiment block linking to URDF/MJCF/OpenUSD and declaring the joint naming namespace. |
-| Pinned lineage revisions (`revisions:`) | HF `modelcard.md` / `datasetcard.md` | Support optional `revision` alongside repo IDs, matching HF's own `eval_results.yaml` / `model-index` schema. |
+| Pinned lineage revisions & dataset derivation operations (`revisions:`, `derivations:`) | HF `modelcard.md` / `datasetcard.md` | Support optional `revision` and derivation operation alongside repo IDs (`source_datasets` currently has no relation field, unlike `base_model_relation`). |

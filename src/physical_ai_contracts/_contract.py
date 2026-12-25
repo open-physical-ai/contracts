@@ -27,6 +27,7 @@ from ._model import (
     DatasetDescriptor,
     DepthKind,
     DepthUnit,
+    DerivationOperation,
     Embodiment,
     GripperConvention,
     GroupRole,
@@ -61,6 +62,7 @@ _TOP_KEYS = (
     "embodiment",
     "rate_hz",
     "revisions",
+    "derivations",
     "streams",
     "constraints",
     "precision",
@@ -188,6 +190,7 @@ class ContractOverlay:
     embodiment: Embodiment | None = None
     rate_hz: float | None = None
     revisions: Mapping[str, str] = field(default_factory=dict)
+    derivations: Mapping[str, str] = field(default_factory=dict)
     streams: Mapping[str, StreamOverlay] = field(default_factory=dict)
     constraints: tuple[Constraint, ...] = ()
     precision: str | None = None
@@ -874,6 +877,42 @@ def parse_contract(raw, *, source="README.md#/physical_ai_contract"):
                     continue
                 revisions[locator] = revision
 
+    derivations: dict[str, str] = {}
+    declared_derivations = raw.get("derivations")
+    if declared_derivations is not None:
+        if not isinstance(declared_derivations, Mapping):
+            _fail(
+                findings,
+                _ptr(source, "derivations"),
+                "malformed_contract",
+                "Invalid derivations block",
+                detail="Declare derivations as a mapping of locator to derivation operation.",
+            )
+        else:
+            for locator, operation in declared_derivations.items():
+                pointer = _ptr(source, "derivations", _escape(locator))
+                if not _text(locator):
+                    _fail(
+                        findings,
+                        pointer,
+                        "malformed_contract",
+                        "Invalid derivation locator",
+                        detail="Derivation entries map a nonempty locator to an operation.",
+                    )
+                    continue
+                valid_op = _enum(findings, operation, DerivationOperation, pointer)
+                if valid_op is None and operation is None:
+                    _fail(
+                        findings,
+                        pointer,
+                        "malformed_contract",
+                        "Invalid derivation operation",
+                        detail=f"Expected one of {sorted(DerivationOperation)}, got None.",
+                    )
+                    continue
+                if valid_op is not None:
+                    derivations[locator] = valid_op
+
     streams: dict[str, StreamOverlay] = {}
     declared_streams = raw.get("streams")
     if declared_streams is not None:
@@ -935,6 +974,7 @@ def parse_contract(raw, *, source="README.md#/physical_ai_contract"):
             embodiment=embodiment,
             rate_hz=rate_hz,
             revisions=revisions,
+            derivations=derivations,
             streams=streams,
             constraints=tuple(constraints),
             precision=precision,
@@ -1086,6 +1126,21 @@ def render_contract_overlay(descriptor, *, native=None):
             revisions[dependency.locator] = dependency.revision
     if revisions:
         contract["revisions"] = revisions
+
+    derivations: dict[str, str] = {}
+    if merged_lineage is not None:
+        native_ops = (
+            {ref.locator: ref.operation for ref in native_lineage.derived_from}
+            if native_lineage is not None
+            else {}
+        )
+        for ref in merged_lineage.derived_from:
+            if ref.operation is None:
+                continue
+            if native_ops.get(ref.locator) != ref.operation:
+                derivations[ref.locator] = ref.operation
+    if derivations:
+        contract["derivations"] = derivations
 
     rendered_streams: dict[str, dict] = {}
     for key, stream in merged_streams.items():

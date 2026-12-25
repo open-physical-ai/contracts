@@ -69,7 +69,9 @@ _HEX40 = re.compile(r"[a-fA-F0-9]{40}")
 _SDK_CAMEL = re.compile(r"k[A-Z][A-Za-z0-9]*")
 _DECLARED_BASIS = "already declared in README.md#/physical_ai_contract"
 _CATEGORY_ORDER = {"embodiment": 0, "rate_hz": 1, "streams": 2, "constraints": 3}
-_CATEGORY_ORDER.update({"revisions": 4, "precision": 5, "static_shapes": 6})
+_CATEGORY_ORDER.update(
+    {"revisions": 4, "derivations": 5, "precision": 6, "static_shapes": 7}
+)
 
 # The bounded metadata set the projection and validation consume; weights
 # are never read. Referenced stats sidecars join the checkpoint set.
@@ -378,6 +380,10 @@ def _declared_suggestions(overlay):
         )
     for locator, sha in overlay.get("revisions", {}).items():
         out.append(Suggestion(f"revisions.{locator}", sha, _DECLARED_BASIS, True))
+    for locator, operation in overlay.get("derivations", {}).items():
+        out.append(
+            Suggestion(f"derivations.{locator}", operation, _DECLARED_BASIS, True)
+        )
     for key in ("precision", "static_shapes"):
         if key in overlay:
             out.append(Suggestion(key, overlay[key], _DECLARED_BASIS, True))
@@ -822,10 +828,16 @@ def _known_revisions(documents):
     return pins
 
 
-def _revision_suggestions(descriptor, staged):
+def _revision_suggestions(descriptor, staged, extra_locators=()):
     pins = _known_revisions(staged.documents)
+    self_repo = _repo_id(descriptor)
+    self_rev = descriptor.identity.revision if descriptor.identity is not None else None
+    locators = list(_unpinned_locators(descriptor))
+    for locator in extra_locators:
+        if locator not in locators:
+            locators.append(locator)
     out = []
-    for locator in _unpinned_locators(descriptor):
+    for locator in locators:
         if locator in pins:
             sha, source = pins[locator]
             out.append(
@@ -833,6 +845,46 @@ def _revision_suggestions(descriptor, staged):
                     f"revisions.{locator}",
                     sha,
                     f"{source} declares commit {sha[:12]} for this locator",
+                )
+            )
+        elif (
+            self_repo is not None
+            and locator == self_repo
+            and isinstance(self_rev, str)
+            and _HEX40.fullmatch(self_rev)
+        ):
+            out.append(
+                Suggestion(
+                    f"revisions.{locator}",
+                    self_rev,
+                    f"resolved revision {self_rev[:12]} of the inspected source artifact",
+                )
+            )
+    return out
+
+
+def _derivation_suggestions(descriptor, extra_source_datasets=()):
+    lineage = descriptor.lineage
+    declared_ops = (
+        {ref.locator for ref in lineage.derived_from if ref.operation is not None}
+        if lineage is not None
+        else set()
+    )
+    sources: list[str] = []
+    if lineage is not None:
+        sources.extend(ref.locator for ref in lineage.source_datasets)
+    for locator in extra_source_datasets:
+        if isinstance(locator, str) and locator.strip() and locator not in sources:
+            sources.append(locator.strip())
+    out = []
+    for locator in sources:
+        if locator not in declared_ops:
+            out.append(
+                Suggestion(
+                    f"derivations.{locator}",
+                    "curation",
+                    "record how this dataset derives from source_datasets "
+                    "(curation, augmentation, or conversion; specs/mappings/lerobot.md §4.2)",
                 )
             )
     return out
@@ -888,6 +940,9 @@ def analyze_curation(
     *,
     kind: ArtifactKind | None = None,
     offline: bool = False,
+    base_model=None,
+    datasets=None,
+    source_datasets=None,
 ) -> CurationPlan:
     """Analyze an artifact and propose confirmed-answer suggestions.
 
@@ -934,7 +989,47 @@ def analyze_curation(
         }
         if not rates:
             missing.append("rate_hz")
-    missing.extend(f"revisions.{locator}" for locator in _unpinned_locators(descriptor))
+    extra_sources = [
+        item.strip()
+        for item in (source_datasets or ())
+        if isinstance(item, str) and item.strip()
+    ]
+    extra_lineage: list[str] = []
+    if isinstance(base_model, str) and base_model.strip():
+        extra_lineage.append(base_model.strip())
+    elif base_model:
+        extra_lineage.extend(
+            item.strip()
+            for item in base_model
+            if isinstance(item, str) and item.strip()
+        )
+    extra_lineage.extend(
+        item.strip()
+        for item in (datasets or ())
+        if isinstance(item, str) and item.strip()
+    )
+    extra_lineage.extend(extra_sources)
+
+    pinned = set()
+    if descriptor.lineage is not None:
+        for ref in (
+            *descriptor.lineage.base_model,
+            *descriptor.lineage.datasets,
+            *descriptor.lineage.source_datasets,
+        ):
+            if ref.revision is not None:
+                pinned.add(ref.locator)
+    for dep in getattr(descriptor, "load_dependencies", ()):
+        if dep.revision is not None:
+            pinned.add(dep.locator)
+    unpinned = _unpinned_locators(descriptor)
+    for locator in extra_lineage:
+        if locator not in unpinned and locator not in pinned:
+            unpinned.append(locator)
+    missing.extend(f"revisions.{locator}" for locator in unpinned)
+
+    derivation_suggestions = _derivation_suggestions(descriptor, extra_sources)
+    missing.extend(suggestion.path for suggestion in derivation_suggestions)
 
     # Camera key-name hints fill gaps no declaration has covered yet.
     for key, stream in cameras:
@@ -1006,7 +1101,9 @@ def analyze_curation(
         and "constraints" not in missing
     ):
         missing.append("constraints")
-    for suggestion in _revision_suggestions(descriptor, staged):
+    for suggestion in _revision_suggestions(descriptor, staged, extra_lineage):
+        _merge_suggestion(suggestions_by_path, suggestion)
+    for suggestion in derivation_suggestions:
         _merge_suggestion(suggestions_by_path, suggestion)
 
     # Display order: declared facts first, then heuristics grouped by

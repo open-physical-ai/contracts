@@ -45,6 +45,7 @@ from ._model import (
     DatasetCoverage,
     DatasetDescriptor,
     DepthStream,
+    DerivationRef,
     Embodiment,
     LanguageStream,
     Lineage,
@@ -323,6 +324,39 @@ def _apply_revisions(overlay, lineage, load_dependencies, findings, provenance):
             for dep in load_dependencies
         )
     return lineage, load_dependencies
+
+
+def _apply_derivations(overlay, lineage, findings, provenance):
+    """Attach overlay derivation operations to declared lineage locators."""
+    if not overlay.derivations:
+        return lineage
+    provenance["derivations"] = f"{_CONTRACT_PTR}/derivations"
+    declared_lineage = _declared_locators(lineage, ())
+    derived = list(lineage.derived_from) if lineage is not None else []
+    existing_by_locator = {ref.locator: index for index, ref in enumerate(derived)}
+    for locator, operation in overlay.derivations.items():
+        source = _ptr(f"{_CONTRACT_PTR}/derivations", _escape(locator))
+        if locator not in declared_lineage:
+            _conflict(
+                findings,
+                source,
+                "Contract assigns a derivation to an undeclared lineage locator",
+                detail=f"{locator!r} is not declared in HF top-level lineage keys "
+                "or native lineage files.",
+                remediation=f"Declare {locator!r} in base_model, datasets, or "
+                "source_datasets, or remove the derivation entry.",
+            )
+            continue
+        revision = declared_lineage[locator][0]
+        entry = DerivationRef(locator=locator, revision=revision, operation=operation)
+        if locator in existing_by_locator:
+            derived[existing_by_locator[locator]] = entry
+        else:
+            existing_by_locator[locator] = len(derived)
+            derived.append(entry)
+    if lineage is not None:
+        return replace(lineage, derived_from=tuple(derived))
+    return lineage
 
 
 def _dedup_refs(refs):
@@ -768,6 +802,7 @@ def _project_dataset(evidence):
                 streams = _fill_rate_hz(streams, overlay.rate_hz)
                 provenance["rate_hz"] = f"{_CONTRACT_PTR}/rate_hz"
         lineage, _ = _apply_revisions(overlay, lineage, (), findings, provenance)
+        lineage = _apply_derivations(overlay, lineage, findings, provenance)
         for key, stream_overlay in overlay.streams.items():
             source = _ptr(f"{_CONTRACT_PTR}/streams", _escape(key))
             if key not in streams:
@@ -1176,6 +1211,7 @@ def _project_checkpoint(evidence):
         lineage, load_dependencies = _apply_revisions(
             overlay, lineage, load_dependencies, findings, provenance
         )
+        lineage = _apply_derivations(overlay, lineage, findings, provenance)
         for key, stream_overlay in overlay.streams.items():
             source = _ptr(f"{_CONTRACT_PTR}/streams", _escape(key))
             if key not in inputs and key not in outputs:
