@@ -47,6 +47,7 @@ regardless of policy family.
 import math
 import re
 from collections.abc import Collection, Mapping
+from dataclasses import replace
 from pathlib import Path
 from struct import error as StructError
 from struct import unpack
@@ -71,6 +72,17 @@ from ._lerobot import (
     _read_processors,
 )
 from ._lerobot import _describe_native_metadata as _describe_meta
+from ._lerobot_ir import project_lerobot
+from ._matching import derive_serving_descriptor
+from ._model import (
+    CameraStream,
+    ModelDescriptor,
+    RuntimeInfo,
+    ServingDescriptor,
+    Temporal,
+    VectorStream,
+    VersionedRef,
+)
 from ._report import CheckResult, Finding, Status, combine_statuses
 from ._resolve import with_sources
 from .reports import CompatibilityReport
@@ -895,11 +907,10 @@ def check_vllm_omni_loader(
         )
     ]
     checks.extend(_processor_checks(processors, view, view.presence))
-    checks.append(
-        _check_loader_expectation(
-            view, native, description, processors, target_label=resolved_target
-        )
+    loader_check = _check_loader_expectation(
+        view, native, description, processors, target_label=resolved_target
     )
+    checks.append(loader_check)
     checks.append(
         _check_reported_load(
             load_report,
@@ -910,7 +921,7 @@ def check_vllm_omni_loader(
     )
     checks.append(_check_replica_binding(binding))
     serialized = [check.as_dict() for check in checks]
-    report = {
+    report: dict[str, object] = {
         "target": resolved_target,
         "status": combine_statuses(check.status for check in checks),
         "checks": serialized,
@@ -923,6 +934,17 @@ def check_vllm_omni_loader(
             "binding": binding,
         },
     }
+    if loader_check.status != "not_applicable":
+        projected = project_lerobot(view, kind="checkpoint")
+        if isinstance(projected.descriptor, ModelDescriptor):
+            serving_desc = derive_vllm_omni_serving_descriptor(
+                projected.descriptor,
+                target=resolved_target,
+                loader_check=loader_check,
+                load_report=load_report,
+                name=binding,
+            )
+            report["serving_descriptor"] = serving_desc.to_dict()
     return cast(
         CompatibilityReport,
         with_sources(report, checkpoint=hub),
@@ -1302,3 +1324,236 @@ def _check_replica_binding(binding) -> CheckResult:
             ),
         ),
     )
+
+
+# --- ServingDescriptor projection & derivation -------------------------------
+
+_OPENPI_HANDSHAKE_HINTS = frozenset(
+    {
+        "action_horizon",
+        "max_action_horizon",
+        "action_keys",
+        "needs_session_id",
+        "supports_close_session",
+        "n_external_cameras",
+        "needs_wrist_camera",
+        "needs_stereo_camera",
+    }
+)
+
+
+def _positive_int(value: object) -> int | None:
+    if type(value) is int and value > 0:
+        return value
+    return None
+
+
+def _nonempty_str(value: object) -> str | None:
+    if isinstance(value, str) and value.strip():
+        return value.strip()
+    return None
+
+
+def _nonempty_str_list(value: object) -> tuple[str, ...] | None:
+    if (
+        isinstance(value, list)
+        and value
+        and all(isinstance(item, str) and item.strip() for item in value)
+    ):
+        return tuple(item.strip() for item in value)
+    return None
+
+
+def _image_resolution(value: object) -> tuple[int, int] | None:
+    if (
+        isinstance(value, list)
+        and len(value) == 2
+        and all(type(dim) is int and dim > 0 for dim in value)
+    ):
+        return (value[0], value[1])
+    return None
+
+
+def _agreed_value(documents: list[Mapping[str, object]], keys: tuple[str, ...], parse):
+    """Return the unique parsed value across documents, or ``None`` if absent/conflicting."""
+    values = []
+    for doc in documents:
+        for key in keys:
+            if key in doc:
+                parsed = parse(doc[key])
+                if parsed is not None:
+                    values.append(parsed)
+                    break
+    if not values:
+        return None
+    first = values[0]
+    if all(v == first for v in values[1:]):
+        return first
+    return None
+
+
+def project_serving_discovery(
+    handshake: Mapping[str, object] | None = None,
+    discovery: Mapping[str, object] | None = None,
+    *,
+    name: str | None = None,
+    protocol: str | None = None,
+) -> ServingDescriptor:
+    """Project disclosed serving handshake / discovery documents onto ``ServingDescriptor``.
+
+    Follows ``specs/bindings/serving-discovery.md``: only explicitly disclosed
+    and non-conflicting capabilities are populated. Undisclosed camera wire
+    keys remain empty (never synthesized from ``n_external_cameras`` or
+    ``needs_wrist_camera`` counts), and multi-key ``action_keys`` keep
+    per-key widths ``None``.
+    """
+    docs: list[Mapping[str, object]] = [
+        doc for doc in (handshake, discovery) if isinstance(doc, Mapping)
+    ]
+
+    declared_protocol = _agreed_value(docs, ("protocol",), _nonempty_str)
+    if declared_protocol is not None:
+        resolved_protocol: str | None = declared_protocol
+    elif protocol is not None:
+        resolved_protocol = protocol
+    elif any(key in doc for doc in docs for key in _OPENPI_HANDSHAKE_HINTS):
+        resolved_protocol = "openpi_websocket"
+    else:
+        resolved_protocol = None
+
+    needs_session = _agreed_value(
+        docs, ("needs_session_id",), lambda v: v if isinstance(v, bool) else None
+    )
+    supports_close = _agreed_value(
+        docs, ("supports_close_session",), lambda v: v if isinstance(v, bool) else None
+    )
+    if needs_session is True or supports_close is True:
+        stateful: bool | None = True
+    elif needs_session is False or supports_close is False:
+        stateful = False
+    else:
+        stateful = None
+
+    runtime_name = _agreed_value(docs, ("runtime", "server"), _nonempty_str)
+    runtime_version = _agreed_value(docs, ("version", "server_version"), _nonempty_str)
+    runtime = (
+        RuntimeInfo(name=runtime_name, version=runtime_version)
+        if runtime_name is not None
+        else None
+    )
+
+    model_locator = _agreed_value(docs, ("model_id", "model"), _nonempty_str)
+    model_revision = _agreed_value(docs, ("revision", "model_revision"), _nonempty_str)
+    model_ref = (
+        VersionedRef(locator=model_locator, revision=model_revision)
+        if model_locator is not None
+        else None
+    )
+
+    resolution = _agreed_value(docs, ("image_resolution",), _image_resolution)
+    camera_keys = _agreed_value(docs, ("image_feature_keys",), _nonempty_str_list)
+    inputs: dict[str, CameraStream] = {}
+    if camera_keys is not None:
+        for key in camera_keys:
+            inputs[key] = CameraStream(resolution=resolution)
+
+    action_dim = _agreed_value(docs, ("action_dim",), _positive_int)
+    horizon = _agreed_value(docs, ("action_horizon",), _positive_int)
+    max_horizon = _agreed_value(docs, ("max_action_horizon",), _positive_int)
+    temporal = (
+        Temporal(kind="window", horizon=horizon, max_horizon=max_horizon)
+        if horizon is not None or max_horizon is not None
+        else None
+    )
+    action_keys = _agreed_value(docs, ("action_keys",), _nonempty_str_list)
+    outputs: dict[str, VectorStream] = {}
+    if action_keys is not None:
+        single_width = action_dim if len(action_keys) == 1 else None
+        for key in action_keys:
+            outputs[key] = VectorStream(
+                width=single_width,
+                intent="command",
+                temporal=temporal,
+            )
+    elif action_dim is not None or temporal is not None:
+        outputs["action"] = VectorStream(
+            width=action_dim,
+            intent="command",
+            temporal=temporal,
+        )
+
+    return ServingDescriptor(
+        name=name,
+        inputs=inputs,
+        outputs=outputs,
+        model=model_ref,
+        runtime=runtime,
+        protocol=resolved_protocol,
+        stateful=stateful,
+    )
+
+
+def derive_vllm_omni_serving_descriptor(
+    model: ModelDescriptor,
+    *,
+    target: str,
+    loader_check: CheckResult,
+    load_report: Mapping[str, object] | None = None,
+    name: str | None = None,
+) -> ServingDescriptor:
+    """Derive the external ``ServingDescriptor`` for a vLLM-Omni π₀.₅ deployment.
+
+    Propagates vLLM-Omni's pinned OpenPI serving transforms
+    (``raw_hwc_to_chw_resize``, ``normalize_inputs``, ``unnormalize_outputs``)
+    and folds expected or reported ``identity_fallback`` events so external
+    outputs never claim ``raw`` physical values when unnormalization is
+    bypassed.
+    """
+    expected_fallback = any(
+        finding.code == "expected_identity_fallback"
+        for finding in loader_check.findings
+    )
+    reported_fallback = False
+    realized_revision = None
+    if isinstance(load_report, Mapping):
+        events = load_report.get("fallback_events")
+        if isinstance(events, list) and events:
+            reported_fallback = True
+        norm = load_report.get("normalizer")
+        if isinstance(norm, str) and norm.upper() == "IDENTITY":
+            declares_non_identity = any(
+                stream.normalization is not None
+                and stream.normalization.mode not in (None, "identity")
+                for stream in (*model.inputs.values(), *model.outputs.values())
+            )
+            if declares_non_identity:
+                reported_fallback = True
+        rev = load_report.get("revision")
+        if isinstance(rev, str) and rev.strip():
+            realized_revision = rev.strip()
+
+    fallback = expected_fallback or reported_fallback
+    pre_transforms = ("raw_hwc_to_chw_resize", "normalize_inputs")
+    post_transforms = ("unnormalize_outputs",)
+    if fallback:
+        pre_transforms = (*pre_transforms, "identity_fallback")
+        post_transforms = (*post_transforms, "identity_fallback")
+
+    version = target.partition("@")[2] if "@" in target else None
+    serving = derive_serving_descriptor(
+        model,
+        name=name,
+        runtime=RuntimeInfo(name="vllm-omni", version=version or None),
+        protocol="openpi_websocket",
+        stateful=False,
+        pre_transforms=pre_transforms,
+        post_transforms=post_transforms,
+    )
+    if realized_revision is not None and serving.model is not None:
+        serving = replace(
+            serving,
+            model=VersionedRef(
+                locator=serving.model.locator, revision=realized_revision
+            ),
+        )
+    return serving

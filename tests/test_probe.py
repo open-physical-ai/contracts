@@ -1033,3 +1033,44 @@ def test_an_absent_requested_capability_stays_unknown(ws_server_factory):
         if f["code"] == "advertised_capability_absent"
     ]
     assert "action_horizon" in absent["summary"]
+
+
+def test_probe_endpoint_emits_projected_serving_descriptor(ws_server_factory):
+    server = ws_server_factory(
+        handshake={
+            "image_resolution": [224, 224],
+            "action_dim": 7,
+            "action_horizon": 10,
+            "max_action_horizon": 50,
+            "needs_session_id": False,
+            "n_external_cameras": 2,
+        },
+        response={"actions": _ACTIONS},
+        codec="msgpack",
+    )
+
+    report = probe_endpoint(
+        server.url,
+        _OBSERVATION,
+        expectations=_EXPECTATIONS,
+        profile="openpi",
+        timeout=5.0,
+    )
+
+    sd = report["descriptor"]
+    assert sd["schema_version"] == "0.1.0"
+    assert sd["name"] == server.url
+    assert sd["protocol"] == "openpi_websocket"
+    assert sd["stateful"] is False
+    assert "inputs" not in sd
+    assert sd["outputs"]["action"]["width"] == 7
+    assert sd["outputs"]["action"]["temporal"]["horizon"] == 10
+    assert sd["outputs"]["action"]["temporal"]["max_horizon"] == 50
+
+    empty_server = ws_server_factory(handshake={}, response={"actions": _ACTIONS})
+    empty_report = probe_endpoint(
+        empty_server.url, _OBSERVATION, profile="json", timeout=5.0
+    )
+    assert empty_report["descriptor"]["schema_version"] == "0.1.0"
+    assert "inputs" not in empty_report["descriptor"]
+    assert "outputs" not in empty_report["descriptor"]
