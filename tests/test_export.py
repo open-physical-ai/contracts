@@ -298,3 +298,77 @@ def test_cli_export_card_and_oci_annotations(tmp_path, capsys):
     assert main(["export", "oci-annotations", str(root), "--format", "oci-flags"]) == 0
     as_flags = capsys.readouterr().out
     assert "--annotation io.github.open-physical-ai.policy_type=pi05\n" in as_flags
+
+
+def test_export_oci_annotations_projects_curated_ir_semantics_and_overlay_pins(
+    tmp_path,
+):
+    base_rev = "a5" * 20
+    ds_rev = "b8" * 20
+    card = (
+        "---\n"
+        "base_model: lerobot/pi05_libero_base\n"
+        "base_model_relation: finetune\n"
+        "datasets:\n"
+        "  - HuggingFaceVLA/libero\n"
+        "physical_ai_contract:\n"
+        '  schema_version: "0.1.0"\n'
+        "  embodiment:\n"
+        "    platform: franka_panda\n"
+        "    morphology: single_arm\n"
+        "  rate_hz: 10\n"
+        "  precision: bf16\n"
+        "  revisions:\n"
+        f"    lerobot/pi05_libero_base: {base_rev}\n"
+        f"    HuggingFaceVLA/libero: {ds_rev}\n"
+        "  streams:\n"
+        "    action:\n"
+        "      mode: delta\n"
+        "---\n"
+    )
+    root = _checkpoint_dir(tmp_path, readme=card)
+    annotations = export_oci_annotations(root)
+    p = "io.github.open-physical-ai"
+    assert annotations[f"{p}.contract_schema_version"] == "0.1.0"
+    assert annotations[f"{p}.validation_status"] == "pass"
+    assert annotations[f"{p}.embodiment_platform"] == "franka_panda"
+    assert annotations[f"{p}.embodiment_morphology"] == "single_arm"
+    assert annotations[f"{p}.rate_hz"] == "10"
+    assert annotations[f"{p}.action_mode"] == "delta"
+    assert annotations[f"{p}.precision"] == "bf16"
+    assert annotations[f"{p}.base_model"] == f"lerobot/pi05_libero_base@{base_rev}"
+    assert annotations[f"{p}.datasets"] == f"HuggingFaceVLA/libero@{ds_rev}"
+
+    # Dataset overlay pins flow into source_datasets along with embodiment & rate_hz.
+    ds_card = (
+        "---\n"
+        "source_datasets:\n"
+        "  - HuggingFaceVLA/libero\n"
+        "physical_ai_contract:\n"
+        '  schema_version: "0.1.0"\n'
+        "  embodiment:\n"
+        "    platform: franka_panda\n"
+        "    morphology: single_arm\n"
+        "  rate_hz: 10\n"
+        "  revisions:\n"
+        f"    HuggingFaceVLA/libero: {ds_rev}\n"
+        "---\n"
+    )
+    ds_root = _dataset_dir(tmp_path, readme=ds_card)
+    ds_ann = export_oci_annotations(ds_root)
+    assert ds_ann[f"{p}.contract_schema_version"] == "0.1.0"
+    assert ds_ann[f"{p}.embodiment_platform"] == "franka_panda"
+    assert ds_ann[f"{p}.embodiment_morphology"] == "single_arm"
+    assert ds_ann[f"{p}.rate_hz"] == "10"
+    assert ds_ann[f"{p}.source_datasets"] == f"HuggingFaceVLA/libero@{ds_rev}"
+
+    # Broken overlay fails validation and omits contract_schema_version.
+    broken_dir = tmp_path / "broken"
+    broken_dir.mkdir()
+    broken = _checkpoint_dir(
+        broken_dir,
+        readme='---\nphysical_ai_contract:\n  schema_version: "9.9.9"\n---\n',
+    )
+    broken_ann = export_oci_annotations(broken)
+    assert broken_ann[f"{p}.validation_status"] == "fail"
+    assert f"{p}.contract_schema_version" not in broken_ann

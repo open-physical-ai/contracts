@@ -7,10 +7,25 @@ from pathlib import PureWindowsPath
 from ._evidence import EvidenceView, MissingModelCardReader, parse_card
 from ._lerobot import describe as _describe_native
 from ._lerobot import validate as _validate_native
+from ._lerobot_ir import project_lerobot
+from ._model import (
+    SCHEMA_VERSION,
+    DatasetDescriptor,
+    ModelDescriptor,
+    VectorStream,
+)
 from ._resolve import resolve_artifact
 from .reports import ArtifactInput, ArtifactKind, BaseModelRelation
 
 DEFAULT_OCI_PREFIX = "io.github.open-physical-ai"
+_CONTRACT_ERROR_CODES = frozenset(
+    {
+        "unknown_contract_key",
+        "unsupported_contract_version",
+        "malformed_contract",
+        "contract_native_conflict",
+    }
+)
 _RELATIONS = frozenset({"finetune", "quantized", "adapter", "merge"})
 _HF_REPO_ID = re.compile(r"^[a-zA-Z0-9_.-]+(?:/[a-zA-Z0-9_.-]+)?$")
 _PREFIX_RE = re.compile(r"^[a-zA-Z0-9]+(?:[._-][a-zA-Z0-9]+)*$")
@@ -307,6 +322,69 @@ def render_repo_card(
     )
 
 
+def _merge_ir_lineage(
+    native_entries: list[str],
+    ir_refs: Sequence[object],
+) -> list[str]:
+    """Attach revision pins from IR lineage (e.g. physical_ai_contract.revisions)."""
+    by_locator: dict[str, str | None] = {}
+    for entry in native_entries:
+        locator, sep, rev = entry.partition("@")
+        by_locator[locator] = rev if sep and rev else None
+    for ref in ir_refs:
+        locator = getattr(ref, "locator", None)
+        if not isinstance(locator, str) or not locator.strip():
+            continue
+        locator = locator.strip()
+        if _is_local_path(locator):
+            continue
+        revision = getattr(ref, "revision", None)
+        rev = (
+            revision.strip() if isinstance(revision, str) and revision.strip() else None
+        )
+        if locator not in by_locator or (by_locator[locator] is None and rev):
+            by_locator[locator] = rev
+    return [
+        f"{locator}@{rev}" if rev else locator for locator, rev in by_locator.items()
+    ]
+
+
+def _uniform_rate_hz(descriptor: DatasetDescriptor | ModelDescriptor) -> str | None:
+    streams = (
+        descriptor.streams.values()
+        if isinstance(descriptor, DatasetDescriptor)
+        else (*descriptor.inputs.values(), *descriptor.outputs.values())
+    )
+    rates = {
+        float(stream.temporal.rate_hz)
+        for stream in streams
+        if stream.temporal is not None and stream.temporal.rate_hz is not None
+    }
+    if len(rates) != 1:
+        return None
+    rate = next(iter(rates))
+    if rate <= 0:
+        return None
+    return str(int(rate)) if rate == int(rate) else f"{rate:g}"
+
+
+def _declared_action_mode(
+    descriptor: DatasetDescriptor | ModelDescriptor,
+) -> str | None:
+    stream = (
+        descriptor.streams.get("action")
+        if isinstance(descriptor, DatasetDescriptor)
+        else descriptor.outputs.get("action")
+    )
+    if (
+        isinstance(stream, VectorStream)
+        and isinstance(stream.mode, str)
+        and stream.mode
+    ):
+        return stream.mode
+    return None
+
+
 def _export_oci_annotations(
     artifact: ArtifactInput,
     *,
@@ -335,7 +413,7 @@ def _export_oci_annotations(
         artifact,
         kind=kind,
         offline=offline,
-        inspect_stats=False,
+        inspect_stats=True,
         has_manual_listing=file_listing is not None or file_listing_complete,
     )
     resolved_kind = hub.kind if hub else kind
@@ -357,6 +435,14 @@ def _export_oci_annotations(
             "base_model, base_model_relation, and datasets apply to checkpoints, not datasets."
         )
 
+    view = EvidenceView(root, file_listing, file_listing_complete)
+    projected = project_lerobot(view, kind=artifact_kind)
+    descriptor = projected.descriptor
+    overlay_valid = projected.overlay_present and not any(
+        finding.status == "fail" and finding.code in _CONTRACT_ERROR_CODES
+        for finding in projected.findings
+    )
+
     annotations: dict[str, str] = {}
 
     def put(suffix: str, value: str | None) -> None:
@@ -370,6 +456,8 @@ def _export_oci_annotations(
         put("policy_type", description.get("policy_type"))
     else:
         put("format_version", description.get("version"))
+    if overlay_valid:
+        put("contract_schema_version", SCHEMA_VERSION)
     put("validation_status", validation["status"])
 
     if artifact_kind == "checkpoint":
@@ -382,6 +470,11 @@ def _export_oci_annotations(
             None,
         )
         put("normalization_status", norm_check)
+
+    if descriptor.embodiment is not None:
+        put("embodiment_platform", descriptor.embodiment.platform)
+        put("embodiment_morphology", descriptor.embodiment.morphology)
+    put("rate_hz", _uniform_rate_hz(descriptor))
 
     state_shape = next(
         (
@@ -408,6 +501,9 @@ def _export_oci_annotations(
     )
     if action_shape:
         put("action_shape", "x".join(str(dim) for dim in action_shape))
+    put("action_mode", _declared_action_mode(descriptor))
+    if isinstance(descriptor, ModelDescriptor):
+        put("precision", descriptor.precision)
 
     cameras = sorted(
         {
@@ -423,6 +519,7 @@ def _export_oci_annotations(
     if cameras:
         put("cameras", ",".join(cameras))
 
+    ir_lineage = descriptor.lineage
     if artifact_kind == "checkpoint":
         if base_model is not None:
             bases = _normalize_oci_refs(base_model, "base_model")
@@ -433,6 +530,8 @@ def _export_oci_annotations(
                 include_revision=True,
                 hub_ids_only=False,
             )
+            if ir_lineage is not None:
+                bases = _merge_ir_lineage(bases, ir_lineage.base_model)
         if bases:
             put("base_model", ",".join(bases))
 
@@ -464,6 +563,8 @@ def _export_oci_annotations(
                 include_revision=True,
                 hub_ids_only=False,
             )
+            if ir_lineage is not None:
+                ds_refs = _merge_ir_lineage(ds_refs, ir_lineage.datasets)
         if ds_refs:
             put("datasets", ",".join(ds_refs))
     else:
@@ -476,6 +577,8 @@ def _export_oci_annotations(
                 include_revision=True,
                 hub_ids_only=False,
             )
+            if ir_lineage is not None:
+                src_refs = _merge_ir_lineage(src_refs, ir_lineage.source_datasets)
         if src_refs:
             put("source_datasets", ",".join(src_refs))
 
