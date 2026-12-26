@@ -915,3 +915,152 @@ def test_the_incident_regression_across_probe_and_load_report(ws_server_factory)
     assert "expected_identity_fallback" in codes
     assert "load_fallback_reported" in codes
     assert serving["status"] == "fail"
+
+
+@pytest.mark.parametrize(
+    ("extra_config", "expected_key"),
+    [
+        ({"empty_cameras": 1}, "empty_cameras"),
+        ({"use_peft": True}, "use_peft"),
+        ({"use_visual_memory": True}, "use_visual_memory"),
+        ({"use_proprioceptive_memory": True}, "use_proprioceptive_memory"),
+        ({"rtc_config": {}}, "rtc_config"),
+        ({"n_obs_steps": 2}, "n_obs_steps"),
+    ],
+)
+def test_loader_rejects_unsupported_pi05_capabilities(extra_config, expected_key):
+    cfg = json.loads(_config())
+    cfg.update(extra_config)
+    report = check_compatibility(
+        _evidence(
+            {
+                "config.json": json.dumps(cfg),
+                "policy_preprocessor.json": _preprocessor(),
+                "policy_postprocessor.json": _postprocessor(),
+                "norm.safetensors": _stats(),
+                "post.safetensors": _stats(),
+            }
+        ),
+        target=TARGET,
+    )
+    check = _loader_check(report)
+    assert check["status"] == "fail"
+    assert report["status"] == "fail"
+    assert any(
+        f["code"] == "loader_capability_unsupported"
+        and f["source"] == f"config.json#/{expected_key}"
+        for f in check["findings"]
+    )
+
+
+@pytest.mark.parametrize(
+    ("extra_config", "expected_source"),
+    [
+        ({"chunk_size": 50, "n_action_steps": 10}, "config.json#/n_action_steps"),
+        ({"image_resolution": [224, 320]}, "config.json#/image_resolution"),
+        ({"dtype": "float16"}, "config.json#/dtype"),
+        ({"max_action_dim": 4}, "config.json#/max_action_dim"),
+        ({"max_state_dim": 4}, "config.json#/max_state_dim"),
+        ({"use_relative_actions": True}, "config.json#/use_relative_actions"),
+        (
+            {
+                "use_relative_actions": True,
+                "relative_exclude_joints": ["gripper"],
+                "action_feature_names": ["x", "y", "z"],
+            },
+            "config.json#/relative_exclude_joints",
+        ),
+    ],
+)
+def test_loader_rejects_unsupported_pi05_config_values(extra_config, expected_source):
+    cfg = json.loads(_config())
+    cfg.update(extra_config)
+    report = check_compatibility(
+        _evidence(
+            {
+                "config.json": json.dumps(cfg),
+                "policy_preprocessor.json": _preprocessor(),
+                "policy_postprocessor.json": _postprocessor(),
+                "norm.safetensors": _stats(),
+                "post.safetensors": _stats(),
+            }
+        ),
+        target=TARGET,
+    )
+    check = _loader_check(report)
+    assert check["status"] == "fail"
+    assert any(
+        f["code"] == "loader_config_unsupported" and f["source"] == expected_source
+        for f in check["findings"]
+    )
+
+
+def test_loader_accepts_valid_relative_actions_and_explicit_empty_camera_with_zero_knob():
+    cfg = json.loads(_config())
+    cfg.update(
+        {
+            "empty_cameras": 0,
+            "chunk_size": 50,
+            "n_action_steps": 50,
+            "n_obs_steps": 1,
+            "dtype": "bfloat16",
+            "image_resolution": [224, 224],
+            "use_relative_actions": True,
+            "relative_exclude_joints": ["gripper"],
+            "action_feature_names": ["dx", "dy", "dz", "rx", "ry", "rz", "gripper"],
+        }
+    )
+    cfg["input_features"]["observation.images.empty_camera_0"] = {
+        "type": "VISUAL",
+        "shape": [3, 224, 224],
+    }
+    report = check_compatibility(
+        _evidence(
+            {
+                "config.json": json.dumps(cfg),
+                "policy_preprocessor.json": _preprocessor(),
+                "policy_postprocessor.json": _postprocessor(),
+                "norm.safetensors": _stats(),
+                "post.safetensors": _stats(),
+            }
+        ),
+        target=TARGET,
+    )
+    assert _loader_check(report)["status"] == "pass"
+
+
+@pytest.mark.parametrize(
+    "target",
+    [
+        "vllm-omni@v0.34.0",
+        "vllm-omni@0.34.0",
+        "vllm-omni@v0.34.1",
+        "vllm-omni@v0.35.0",
+        "vllm-omni@v0.36.0rc1",
+        "vllm-omni@06a2882",
+    ],
+)
+def test_vllm_omni_target_accepts_verified_version_range(target):
+    report = check_compatibility(
+        _evidence(
+            {
+                "config.json": _config(),
+                "policy_preprocessor.json": _preprocessor(),
+                "policy_postprocessor.json": _postprocessor(),
+                "norm.safetensors": _stats(),
+                "post.safetensors": _stats(),
+            }
+        ),
+        target=target,
+    )
+    assert _loader_check(report)["status"] == "pass"
+
+
+@pytest.mark.parametrize("target", ["vllm-omni@v0.33.0", "vllm-omni@v0.37.0"])
+def test_vllm_omni_target_leaves_unverified_versions_unknown(target):
+    report = check_compatibility(
+        _evidence({"config.json": _config()}),
+        target=target,
+    )
+    assert report["status"] == "unknown"
+    assert any(f["code"] == "unsupported_target" for f in report["findings"])

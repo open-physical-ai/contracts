@@ -335,7 +335,7 @@ def test_pi05_libero_rename_cannot_supply_a_real_view_from_dataset_padding():
 @pytest.mark.parametrize(
     ("count", "key", "feature"),
     [
-        (None, PAD, {"type": "VISUAL", "shape": [3, 224, 224]}),
+        (2, PAD, {"type": "VISUAL", "shape": [3, 224, 224]}),
         (True, PAD, {"type": "VISUAL", "shape": [3, 224, 224]}),
         (
             1,
@@ -375,6 +375,26 @@ def test_ambiguity_names_competing_keys_and_asks_for_explicit_mapping():
     )
     assert all(key in finding["detail"] for key in (*cameras, BASE_SLOT, WRIST_SLOT))
     assert "camera_map" in finding["remediation"]
+
+
+def test_pi05_libero_accepts_explicit_pad_slot_with_empty_cameras_zero():
+    policy = _padded_policy()
+    policy["empty_cameras"] = 0
+    report = _check(policy=policy, camera_map={})
+    assert report["status"] == "pass"
+    assert report["configuration"] is not None
+
+
+def test_lerobot_train_target_accepts_verified_0_7_patch_versions():
+    report = _check(
+        target="lerobot-train@v0.7.1",
+        target_options={"load_mode": "weights", "checkpoint_path": "/staged/base"},
+    )
+    assert report["status"] == "pass"
+    assert report["target"] == "lerobot-train@v0.7.1"
+    unverified = _check(target="lerobot-train@v0.8.0")
+    assert unverified["status"] == "unknown"
+    assert any(f["code"] == "unsupported_target" for f in unverified["findings"])
 
 
 def test_explicit_mapping_resolves_ambiguity_and_overrides_profile():
