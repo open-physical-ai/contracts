@@ -22,7 +22,7 @@ def _libero_padding(policy, slots) -> bool | None:
         _PAD_SLOT in slots
         and slots <= _LIBERO_CAMERAS | {_PAD_SLOT}
         and type(count) is int
-        and count == 1
+        and count in (0, 1)
         and isinstance(resolution, list)
         and len(resolution) == 2
         and all(type(n) is int and n > 0 for n in resolution)
@@ -38,6 +38,6 @@ def _padding_finding():
         "unsupported_pi05_padding_layout",
         "config.json#/empty_cameras",
         "Unsupported Pi05 LIBERO camera padding layout",
-        detail=f"Expected empty_cameras=1 and one visual slot {_PAD_SLOT} with shape [3, *image_resolution].",
+        detail=f"Expected empty_cameras in (0, 1) and one visual slot {_PAD_SLOT} with shape [3, *image_resolution].",
         target="config.json#/input_features",
     )

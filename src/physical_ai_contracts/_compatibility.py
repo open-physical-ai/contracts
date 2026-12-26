@@ -47,7 +47,10 @@ from ._report import (
     snapshot_violation_finding,
 )
 from ._resolve import _is_uri, resolve_artifact, with_sources
-from ._serving import LOADER_TARGETS, check_vllm_omni_loader
+from ._serving import (
+    check_vllm_omni_loader,
+    resolve_vllm_omni_target,
+)
 from .reports import (
     ActionMode,
     ArtifactInput,
@@ -64,6 +67,20 @@ _TRAINER_TARGETS = frozenset(
         f"lerobot-train@{_TRAINER_PIN}",
     }
 )
+_TRAINER_SEMVER = re.compile(r"^v?0\.7\.(\d+)(?:(?:a|b|rc)\d+)?$")
+
+
+def _resolve_trainer_target(target: str | None) -> str | None:
+    if not isinstance(target, str) or not target.startswith("lerobot-train@"):
+        return None
+    if target in _TRAINER_TARGETS:
+        return _TRAINER_CANONICAL
+    version = target.partition("@")[2]
+    if _TRAINER_SEMVER.fullmatch(version):
+        return f"lerobot-train@v{version.lstrip('v')}"
+    return None
+
+
 _TRAINER_OPTIONS = frozenset({"load_mode", "checkpoint_path"})
 _HF_DATASET_URI = re.compile(
     r"^hf://datasets/([a-zA-Z0-9_.-]+/[a-zA-Z0-9_.-]+)@([0-9a-f]{40})$"
@@ -871,11 +888,13 @@ def _check_compatibility(
     if dataset_revision is not None and not dataset_revision.strip():
         raise ValueError("Expected a nonempty dataset_revision.")
 
-    is_trainer = target in _TRAINER_TARGETS
+    trainer_target = _resolve_trainer_target(target)
+    loader_target = resolve_vllm_omni_target(target)
+    is_trainer = trainer_target is not None
     is_eval = target in VLA_EVAL_TARGETS
-    is_loader = target in LOADER_TARGETS
+    is_loader = loader_target is not None
     if is_trainer and dataset is None:
-        raise ValueError(f"Target {_TRAINER_CANONICAL!r} requires a dataset.")
+        raise ValueError(f"Target {trainer_target!r} requires a dataset.")
     if (is_eval or is_loader) and dataset is not None:
         raise ValueError(f"Target {target!r} checks a checkpoint without a dataset.")
 
@@ -934,6 +953,7 @@ def _check_compatibility(
                 check_vllm_omni_loader(
                     checkpoint_input,
                     model_hub,
+                    target=loader_target,
                     checkpoint_file_listing=checkpoint_file_listing,
                     checkpoint_file_listing_complete=checkpoint_file_listing_complete,
                     target_options=target_options,
@@ -1397,7 +1417,7 @@ def _check_compatibility(
             contract_compat, ("input", "output")
         )
     if is_trainer:
-        report["target"] = _TRAINER_CANONICAL
+        report["target"] = trainer_target
     return with_hub_sources(with_producer(report))
 
 

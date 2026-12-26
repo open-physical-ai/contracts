@@ -76,7 +76,29 @@ from ._resolve import with_sources
 from .reports import CompatibilityReport
 
 _VLLM_OMNI_CANONICAL = "vllm-omni@v0.34.0"
+_VLLM_OMNI_PIN = "06a2882"
 LOADER_TARGETS = frozenset({_VLLM_OMNI_CANONICAL})
+_SEMVER_RE = re.compile(r"^v?(\d+)\.(\d+)\.(\d+)(?:(?:a|b|rc)\d+)?$")
+_VLLM_OMNI_SUPPORTED_MINORS = frozenset({(0, 34), (0, 35), (0, 36)})
+_SUPPORTED_DTYPE_NAMES = frozenset({"float32", "bfloat16"})
+
+
+def resolve_vllm_omni_target(target: str | None) -> str | None:
+    """Resolve a ``vllm-omni@<version>`` target in the verified 0.34.x–0.36.x range."""
+    if not isinstance(target, str) or not target.startswith("vllm-omni@"):
+        return None
+    version = target.partition("@")[2]
+    if version == _VLLM_OMNI_PIN or version.startswith(_VLLM_OMNI_PIN):
+        return _VLLM_OMNI_CANONICAL
+    match = _SEMVER_RE.fullmatch(version)
+    if match is None:
+        return None
+    major, minor = int(match.group(1)), int(match.group(2))
+    if (major, minor) not in _VLLM_OMNI_SUPPORTED_MINORS:
+        return None
+    return f"vllm-omni@v{version.lstrip('v')}"
+
+
 _HF_MODEL_URI = re.compile(
     r"^hf://models/([a-zA-Z0-9_.-]+/[a-zA-Z0-9_.-]+)@([0-9a-f]{40})$"
 )
@@ -254,18 +276,197 @@ def _validate_feature_stats(stats, feature, mode, width):
     return problems, False
 
 
-def _check_loader_expectation(view, native, description, processors) -> CheckResult:
-    """Expected vLLM-Omni v0.34.0 loader behavior, from mounted metadata.
+def _pi05_capability_findings(config: Mapping[str, object]) -> list[Finding]:
+    """Check ``Pi05Config`` load-time capability and config rejections.
 
-    Pinned source: ``vllm_omni/diffusion/models/pi05/config.py`` at
-    ``06a2882`` (v0.34.0), ``load_lerobot_norm_stats``. The loader takes
-    the first ``normalizer_processor`` step of the preprocessor, reads its
-    ``state_file`` as safetensors (inline ``config.json`` ``norm_stats``
-    take precedence), uppercases ``norm_map`` entries, and requires the
-    stat keys for both ``observation.state`` and ``action``; without a
-    usable stats source it silently falls back to identity normalization.
+    Mirrors ``_reject_unsupported_capabilities`` and ``Pi05Config.__post_init__``
+    in ``vllm_omni/diffusion/models/pi/pi05/config.py`` (verified identical
+    from ``v0.34.0`` ``06a2882`` through ``v0.36.0rc1`` / ``main``).
     """
-    label = f"Expected loader behavior ({_VLLM_OMNI_CANONICAL})"
+    findings: list[Finding] = []
+
+    def cap_fail(key: str, why: str, remediation: str | None = None) -> None:
+        findings.append(
+            Finding(
+                "fail",
+                "loader_capability_unsupported",
+                f"config.json#/{key}",
+                f"vLLM-Omni rejects {key}={config[key]!r} at model load",
+                detail=why,
+                remediation=remediation,
+                target=key,
+            )
+        )
+
+    def cfg_fail(key: str, summary: str, detail: str) -> None:
+        findings.append(
+            Finding(
+                "fail",
+                "loader_config_unsupported",
+                f"config.json#/{key}",
+                summary,
+                detail=detail,
+                target=key,
+            )
+        )
+
+    unsupported = (
+        (
+            "use_peft",
+            bool,
+            "adapter-aware loading; vllm-omni takes a merged checkpoint only",
+            "Merge the PEFT adapter before serving on vLLM-Omni.",
+        ),
+        (
+            "empty_cameras",
+            bool,
+            "mutates the input schema; declare camera features explicitly instead",
+            (
+                "Declare observation.images.empty_camera_0 explicitly in input_features "
+                "and set empty_cameras=0 (or upgrade once vLLM-Omni accepts materialized slots)."
+            ),
+        ),
+        (
+            "use_visual_memory",
+            bool,
+            "MEM needs per-session observation history, which this serving path does not keep",
+            None,
+        ),
+        (
+            "use_proprioceptive_memory",
+            bool,
+            "MEM sends state as a projected token, not the discretized prompt built here",
+            None,
+        ),
+        (
+            "rtc_config",
+            lambda v: v is not None,
+            "RTC needs prefix guidance in the denoising loop and per-request chunk carry-over",
+            None,
+        ),
+        (
+            "n_obs_steps",
+            lambda v: isinstance(v, int) and not isinstance(v, bool) and v > 1,
+            "an observation history; this serving path is first-order Markov (n_obs_steps=1)",
+            None,
+        ),
+    )
+    for key, is_enabled, why, remediation in unsupported:
+        if key in config and is_enabled(config[key]):
+            cap_fail(key, why, remediation)
+
+    chunk_size = config.get("chunk_size", 50)
+    n_action_steps = config.get("n_action_steps", 50)
+    if (
+        type(chunk_size) is int
+        and type(n_action_steps) is int
+        and n_action_steps != chunk_size
+    ):
+        cfg_fail(
+            "n_action_steps",
+            f"vLLM-Omni requires n_action_steps == chunk_size (got {n_action_steps} vs {chunk_size})",
+            "The stateless OpenPI serving path returns one complete action chunk and "
+            "rejects n_action_steps != chunk_size at Pi05Config load.",
+        )
+
+    if "image_resolution" in config:
+        res = config["image_resolution"]
+        if (
+            not isinstance(res, list)
+            or len(res) != 2
+            or any(type(n) is not int or n <= 0 for n in res)
+            or res[0] != res[1]
+        ):
+            cfg_fail(
+                "image_resolution",
+                f"vLLM-Omni requires a square image_resolution (got {res!r})",
+                "π0.5/SigLIP only supports square inputs (H == W).",
+            )
+
+    if "dtype" in config:
+        dtype = config["dtype"]
+        if not isinstance(dtype, str) or dtype not in _SUPPORTED_DTYPE_NAMES:
+            cfg_fail(
+                "dtype",
+                f"vLLM-Omni does not support checkpoint dtype {dtype!r}",
+                f"Supported dtypes are {sorted(_SUPPORTED_DTYPE_NAMES)}.",
+            )
+
+    max_state = config.get("max_state_dim", 32)
+    max_action = config.get("max_action_dim", 32)
+    in_feats = config.get("input_features")
+    out_feats = config.get("output_features")
+    if isinstance(in_feats, Mapping) and type(max_state) is int:
+        state_feat = in_feats.get("observation.state")
+        if (
+            isinstance(state_feat, Mapping)
+            and isinstance(state_feat.get("shape"), list)
+            and state_feat["shape"]
+            and type(state_feat["shape"][0]) is int
+            and state_feat["shape"][0] > max_state
+        ):
+            cfg_fail(
+                "max_state_dim",
+                f"state_dim {state_feat['shape'][0]} exceeds max_state_dim {max_state}",
+                "Pi05Config rejects checkpoints whose state width exceeds max_state_dim.",
+            )
+    if isinstance(out_feats, Mapping) and type(max_action) is int:
+        action_feat = out_feats.get("action")
+        if (
+            isinstance(action_feat, Mapping)
+            and isinstance(action_feat.get("shape"), list)
+            and action_feat["shape"]
+            and type(action_feat["shape"][0]) is int
+            and action_feat["shape"][0] > max_action
+        ):
+            cfg_fail(
+                "max_action_dim",
+                f"action_dim {action_feat['shape'][0]} exceeds max_action_dim {max_action}",
+                "Pi05Config rejects checkpoints whose action width exceeds max_action_dim.",
+            )
+
+    if config.get("use_relative_actions") is True:
+        excludes = config.get("relative_exclude_joints", ["gripper"])
+        tokens = [
+            str(name).lower()
+            for name in (excludes if isinstance(excludes, list) else [])
+            if name
+        ]
+        if tokens:
+            action_names = config.get("action_feature_names")
+            if not isinstance(action_names, list) or not action_names:
+                cfg_fail(
+                    "use_relative_actions",
+                    "use_relative_actions=True requires action_feature_names",
+                    f"relative_exclude_joints={excludes!r} cannot be resolved without "
+                    "action_feature_names in config.json.",
+                )
+            else:
+                lowered = [str(name).lower() for name in action_names]
+                unresolved = [
+                    t for t in tokens if not any(t == n or t in n for n in lowered)
+                ]
+                if unresolved:
+                    cfg_fail(
+                        "relative_exclude_joints",
+                        f"relative_exclude_joints entries {unresolved!r} match no action_feature_names",
+                        f"Declared action_feature_names={action_names!r}.",
+                    )
+
+    return findings
+
+
+def _check_loader_expectation(
+    view, native, description, processors, *, target_label=_VLLM_OMNI_CANONICAL
+) -> CheckResult:
+    """Expected vLLM-Omni loader behavior (v0.34.0–v0.36.x), from mounted metadata.
+
+    Pinned source: ``vllm_omni/diffusion/models/pi/pi05/config.py`` (verified
+    identical from ``v0.34.0`` ``06a2882`` through ``v0.36.0rc1`` / ``main``):
+    ``_reject_unsupported_capabilities``, ``Pi05Config.__post_init__``, and
+    ``load_lerobot_norm_stats``.
+    """
+    label = f"Expected loader behavior ({target_label})"
     policy_type = description.get("policy_type")
     config = native.data if isinstance(native.data, dict) else {}
     findings: list[Finding] = []
@@ -306,6 +507,8 @@ def _check_loader_expectation(view, native, description, processors) -> CheckRes
                 ),
             ),
         )
+
+    findings.extend(_pi05_capability_findings(config))
 
     preprocessor, postprocessor = processors[0], processors[1]
     pre_step = _first_normalizer_step(preprocessor)
@@ -596,11 +799,12 @@ def check_vllm_omni_loader(
     checkpoint_input: ArtifactEvidence | Path,
     hub: HubArtifact | None,
     *,
+    target: str = _VLLM_OMNI_CANONICAL,
     checkpoint_file_listing: Collection[str] | None = None,
     checkpoint_file_listing_complete: bool = False,
     target_options: Mapping[str, object] | None = None,
 ) -> CompatibilityReport:
-    """Check expected vLLM-Omni v0.34.0 loader behavior for a checkpoint.
+    """Check expected vLLM-Omni loader behavior (v0.34.0–v0.36.x) for a checkpoint.
 
     Reads only the mounted checkpoint metadata: what the artifact declares
     (its own checks), what the pinned loader is expected to do with those
@@ -609,11 +813,12 @@ def check_vllm_omni_loader(
     ``reported_load`` check, with the operator's replica binding recorded
     as supplied and never inferred). No weights, no serving, no network.
     """
+    resolved_target = resolve_vllm_omni_target(target) or _VLLM_OMNI_CANONICAL
     options: Mapping[str, object] = dict(target_options or {})
     unknown_options = set(options) - {"load_report", "replica_binding"}
     if unknown_options:
         raise ValueError(
-            f"Target {_VLLM_OMNI_CANONICAL!r} accepts only load_report and "
+            f"Target {resolved_target!r} accepts only load_report and "
             f"replica_binding options; got {sorted(unknown_options)}."
         )
     load_report = None
@@ -637,7 +842,11 @@ def check_vllm_omni_loader(
         )
     ]
     checks.extend(_processor_checks(processors, view, view.presence))
-    checks.append(_check_loader_expectation(view, native, description, processors))
+    checks.append(
+        _check_loader_expectation(
+            view, native, description, processors, target_label=resolved_target
+        )
+    )
     checks.append(
         _check_reported_load(
             load_report,
@@ -649,7 +858,7 @@ def check_vllm_omni_loader(
     checks.append(_check_replica_binding(binding))
     serialized = [check.as_dict() for check in checks]
     report = {
-        "target": _VLLM_OMNI_CANONICAL,
+        "target": resolved_target,
         "status": combine_statuses(check.status for check in checks),
         "checks": serialized,
         "findings": [finding for check in serialized for finding in check["findings"]],

@@ -495,7 +495,7 @@ def test_valid_inline_action_stats_are_distinct_from_state_sidecar_reference(tmp
 
 
 @pytest.mark.parametrize(
-    "config", [{"empty_cameras": 0}, {"image_resolution": [123, 123]}]
+    "config", [{"empty_cameras": 2}, {"image_resolution": [123, 123]}]
 )
 def test_evaluation_does_not_waive_undeclared_or_malformed_padding(tmp_path, config):
     report = _pi05(tmp_path, config=config)
