@@ -30,7 +30,7 @@ from ._evidence import (
     relative_path,
 )
 from ._export import _render_repo_card, _split_card
-from ._hf import _MODEL_ID, _referenced_stats
+from ._hf import _MODEL_ID, _referenced_stats, resolve_hub_revision
 from ._lerobot import _LIBERO_DATASETS, _MAX_STATS_BYTES, _PRIMARY
 from ._lerobot import validate as _validate_native
 from ._lerobot_ir import project_lerobot
@@ -66,6 +66,7 @@ _CONTRACT_CODES = frozenset(
     }
 )
 _HEX40 = re.compile(r"[a-fA-F0-9]{40}")
+_MAX_REVISION_LOOKUPS = 16
 _SDK_CAMEL = re.compile(r"k[A-Z][A-Za-z0-9]*")
 _DECLARED_BASIS = "already declared in README.md#/physical_ai_contract"
 _CATEGORY_ORDER = {"embodiment": 0, "rate_hz": 1, "streams": 2, "constraints": 3}
@@ -234,7 +235,7 @@ def _resolve_and_stage(artifact, *, kind, offline):
         listing_complete=listing_complete,
         uri=source.uri if source is not None else None,
     )
-    return staged, resolved_kind
+    return staged, resolved_kind, hub
 
 
 def _replace_readme(staged, readme):
@@ -350,17 +351,33 @@ def _camera_gaps(stream, key, cameras):
     return gaps
 
 
-def _unpinned_locators(descriptor):
-    locators: list[str] = []
-    refs = []
+def _unpinned_locator_types(
+    descriptor,
+    *,
+    extra_models=(),
+    extra_datasets=(),
+    pinned=frozenset(),
+):
+    """Unpinned lineage/dependency locators paired with their Hub repo type."""
+    seen: dict[str, str] = {}
     lineage = descriptor.lineage
     if lineage is not None:
-        refs = [*lineage.base_model, *lineage.datasets, *lineage.source_datasets]
-    refs += list(getattr(descriptor, "load_dependencies", ()))
-    for ref in refs:
-        if ref.revision is None and ref.locator not in locators:
-            locators.append(ref.locator)
-    return locators
+        for ref in lineage.base_model:
+            if ref.revision is None:
+                seen.setdefault(ref.locator, "model")
+        for ref in (*lineage.datasets, *lineage.source_datasets):
+            if ref.revision is None:
+                seen.setdefault(ref.locator, "dataset")
+    for dep in getattr(descriptor, "load_dependencies", ()):
+        if dep.revision is None:
+            seen.setdefault(dep.locator, "model")
+    for locator in extra_models:
+        if locator not in pinned:
+            seen.setdefault(locator, "model")
+    for locator in extra_datasets:
+        if locator not in pinned:
+            seen.setdefault(locator, "dataset")
+    return list(seen.items())
 
 
 def _declared_suggestions(overlay):
@@ -828,16 +845,21 @@ def _known_revisions(documents):
     return pins
 
 
-def _revision_suggestions(descriptor, staged, extra_locators=()):
+def _revision_suggestions(
+    descriptor,
+    staged,
+    unpinned_typed,
+    *,
+    resolve_hub: bool = False,
+    endpoint: str | None = None,
+    offline: bool = False,
+):
     pins = _known_revisions(staged.documents)
     self_repo = _repo_id(descriptor)
     self_rev = descriptor.identity.revision if descriptor.identity is not None else None
-    locators = list(_unpinned_locators(descriptor))
-    for locator in extra_locators:
-        if locator not in locators:
-            locators.append(locator)
+    remaining = _MAX_REVISION_LOOKUPS
     out = []
-    for locator in locators:
+    for locator, repo_type in unpinned_typed:
         if locator in pins:
             sha, source = pins[locator]
             out.append(
@@ -860,6 +882,35 @@ def _revision_suggestions(descriptor, staged, extra_locators=()):
                     f"resolved revision {self_rev[:12]} of the inspected source artifact",
                 )
             )
+        elif resolve_hub and remaining > 0:
+            if not _MODEL_ID.fullmatch(locator) or any(
+                part in {".", ".."} for part in locator.split("/")
+            ):
+                continue
+            remaining -= 1
+            lookup = resolve_hub_revision(
+                locator, repo_type=repo_type, endpoint=endpoint, offline=offline
+            )
+            if lookup is not None:
+                origin = (
+                    "cached Hugging Face Hub HEAD"
+                    if lookup.source == "cache"
+                    else "current Hugging Face Hub HEAD"
+                )
+                alias = (
+                    f" (alias for {lookup.canonical_repo_id})"
+                    if lookup.canonical_repo_id and lookup.canonical_repo_id != locator
+                    else ""
+                )
+                out.append(
+                    Suggestion(
+                        f"revisions.{locator}",
+                        lookup.commit,
+                        f"{origin} {lookup.commit[:12]} for {repo_type} "
+                        f"{locator!r}{alias} (unverified against "
+                        "training/derivation time — confirm before pinning)",
+                    )
+                )
     return out
 
 
@@ -946,6 +997,7 @@ def analyze_curation(
     base_model=None,
     datasets=None,
     source_datasets=None,
+    resolve_revisions: bool | None = None,
 ) -> CurationPlan:
     """Analyze an artifact and propose confirmed-answer suggestions.
 
@@ -955,8 +1007,16 @@ def analyze_curation(
     ``physical_ai_contract`` declarations reappear as ``declared=True``
     suggestions so a curator can edit or drop them; heuristics fire only for
     still-missing fields and never contradict established declarations.
+
+    ``resolve_revisions`` controls best-effort Hub HEAD commit lookups for
+    unpinned ``<org>/<name>`` locators. When omitted (``None``), lookups run
+    automatically for ``hf://`` artifacts (using the local Hub cache when
+    ``offline=True``) and stay disabled for local paths and in-memory
+    evidence.
     """
-    staged, resolved_kind = _resolve_and_stage(artifact, kind=kind, offline=offline)
+    staged, resolved_kind, hub = _resolve_and_stage(
+        artifact, kind=kind, offline=offline
+    )
     merged = project_lerobot(staged, kind=resolved_kind)
     descriptor = merged.descriptor
     plan_kind = "dataset" if isinstance(descriptor, DatasetDescriptor) else "checkpoint"
@@ -997,21 +1057,21 @@ def analyze_curation(
         for item in (source_datasets or ())
         if isinstance(item, str) and item.strip()
     ]
-    extra_lineage: list[str] = []
+    extra_models: list[str] = []
     if isinstance(base_model, str) and base_model.strip():
-        extra_lineage.append(base_model.strip())
+        extra_models.append(base_model.strip())
     elif base_model:
-        extra_lineage.extend(
+        extra_models.extend(
             item.strip()
             for item in base_model
             if isinstance(item, str) and item.strip()
         )
-    extra_lineage.extend(
+    extra_datasets: list[str] = [
         item.strip()
         for item in (datasets or ())
         if isinstance(item, str) and item.strip()
-    )
-    extra_lineage.extend(extra_sources)
+    ]
+    extra_datasets.extend(extra_sources)
 
     pinned = set()
     if descriptor.lineage is not None:
@@ -1025,11 +1085,13 @@ def analyze_curation(
     for dep in getattr(descriptor, "load_dependencies", ()):
         if dep.revision is not None:
             pinned.add(dep.locator)
-    unpinned = _unpinned_locators(descriptor)
-    for locator in extra_lineage:
-        if locator not in unpinned and locator not in pinned:
-            unpinned.append(locator)
-    missing.extend(f"revisions.{locator}" for locator in unpinned)
+    unpinned_typed = _unpinned_locator_types(
+        descriptor,
+        extra_models=extra_models,
+        extra_datasets=extra_datasets,
+        pinned=pinned,
+    )
+    missing.extend(f"revisions.{locator}" for locator, _ in unpinned_typed)
 
     derivation_suggestions = _derivation_suggestions(descriptor, extra_sources)
     missing.extend(suggestion.path for suggestion in derivation_suggestions)
@@ -1104,7 +1166,17 @@ def analyze_curation(
         and "constraints" not in missing
     ):
         missing.append("constraints")
-    for suggestion in _revision_suggestions(descriptor, staged, extra_lineage):
+    should_resolve_revisions = (
+        hub is not None if resolve_revisions is None else bool(resolve_revisions)
+    )
+    for suggestion in _revision_suggestions(
+        descriptor,
+        staged,
+        unpinned_typed,
+        resolve_hub=should_resolve_revisions,
+        endpoint=hub.endpoint if hub is not None else None,
+        offline=offline,
+    ):
         _merge_suggestion(suggestions_by_path, suggestion)
     for suggestion in derivation_suggestions:
         _merge_suggestion(suggestions_by_path, suggestion)
@@ -1180,7 +1252,7 @@ def build_curated_card(
     if overlay is None:
         raise ContractAnswerError(_format_findings(problems))
 
-    staged, resolved_kind = _resolve_and_stage(artifact, kind=kind, offline=offline)
+    staged, resolved_kind, _ = _resolve_and_stage(artifact, kind=kind, offline=offline)
     render_kwargs = {
         "kind": resolved_kind,
         "base_model": base_model,

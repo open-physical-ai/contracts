@@ -988,6 +988,7 @@ def _curate_command(args):
             base_model=args.base_model,
             datasets=args.dataset,
             source_datasets=args.source_dataset,
+            resolve_revisions=args.resolve_revisions,
         )
         build = partial(build_curated_card, args.root, **build_kwargs)
         try:
@@ -1377,6 +1378,15 @@ def main(argv=None):
     curate.add_argument(
         "--target-revision",
         help="Branch to commit to (only valid with --push-to-hub)",
+    )
+    curate.add_argument(
+        "--resolve-revisions",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help=(
+            "Query the Hub (or local cache with --offline) for HEAD SHAs of "
+            "unpinned lineage locators (default: on for hf:// URIs, off for local paths)"
+        ),
     )
     curate.add_argument(
         "--no-color",
