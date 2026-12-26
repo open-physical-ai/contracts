@@ -276,6 +276,65 @@ def _validate_feature_stats(stats, feature, mode, width):
     return problems, False
 
 
+def _empty_cameras_materialized(config: Mapping[str, object]) -> bool:
+    """Whether ``empty_cameras=N`` slots are already declared in ``input_features``."""
+    count = config.get("empty_cameras")
+    if type(count) is not int or count <= 0:
+        return False
+    features = config.get("input_features")
+    if not isinstance(features, Mapping):
+        return False
+    resolution = config.get("image_resolution", [224, 224])
+    if (
+        not isinstance(resolution, list)
+        or len(resolution) != 2
+        or any(type(n) is not int or n <= 0 for n in resolution)
+    ):
+        return False
+    expected_shape = [3, *resolution]
+    for index in range(count):
+        slot = features.get(f"observation.images.empty_camera_{index}")
+        if (
+            not isinstance(slot, Mapping)
+            or slot.get("type") != "VISUAL"
+            or slot.get("shape") != expected_shape
+        ):
+            return False
+    return True
+
+
+def _empty_cameras_finding_text(config: Mapping[str, object]) -> tuple[str, str]:
+    if _empty_cameras_materialized(config):
+        return (
+            (
+                "vllm-omni unconditionally rejects empty_cameras>0 even though "
+                "the empty_camera slot(s) are already declared in input_features"
+            ),
+            (
+                "Upgrade to a vLLM-Omni release that accepts materialized "
+                "empty_cameras slots (vllm-project/vllm-omni#13123) or serve with "
+                "a runtime that accepts it; as a temporary serving-side workaround "
+                "in a staged copy (without mutating the curated source artifact), "
+                "set empty_cameras=0."
+            ),
+        )
+    count = config.get("empty_cameras")
+    if type(count) is int and count == 1:
+        slots = "observation.images.empty_camera_0"
+    elif type(count) is int and count > 1:
+        slots = f"observation.images.empty_camera_0..{count - 1}"
+    else:
+        slots = "observation.images.empty_camera_<n>"
+    return (
+        "mutates the input schema; declare camera features explicitly instead",
+        (
+            f"Serve with a runtime that applies empty_cameras, or produce a "
+            f"serving export that declares {slots} explicitly in input_features "
+            f"with empty_cameras=0."
+        ),
+    )
+
+
 def _pi05_capability_findings(config: Mapping[str, object]) -> list[Finding]:
     """Check ``Pi05Config`` load-time capability and config rejections.
 
@@ -318,15 +377,6 @@ def _pi05_capability_findings(config: Mapping[str, object]) -> list[Finding]:
             "Merge the PEFT adapter before serving on vLLM-Omni.",
         ),
         (
-            "empty_cameras",
-            bool,
-            "mutates the input schema; declare camera features explicitly instead",
-            (
-                "Declare observation.images.empty_camera_0 explicitly in input_features "
-                "and set empty_cameras=0 (or upgrade once vLLM-Omni accepts materialized slots)."
-            ),
-        ),
-        (
             "use_visual_memory",
             bool,
             "MEM needs per-session observation history, which this serving path does not keep",
@@ -354,6 +404,9 @@ def _pi05_capability_findings(config: Mapping[str, object]) -> list[Finding]:
     for key, is_enabled, why, remediation in unsupported:
         if key in config and is_enabled(config[key]):
             cap_fail(key, why, remediation)
+    if "empty_cameras" in config and bool(config["empty_cameras"]):
+        why, remediation = _empty_cameras_finding_text(config)
+        cap_fail("empty_cameras", why, remediation)
 
     chunk_size = config.get("chunk_size", 50)
     n_action_steps = config.get("n_action_steps", 50)
