@@ -10,7 +10,7 @@ Physical AI communities own strong native formats for datasets, checkpoints, rob
 | --- | --- | --- |
 | **Semantic Information Model** | [`semantic-model.md`](semantic-model.md) | Format- and transport-agnostic domain types (`DatasetDescriptor`, `ModelDescriptor`, `ServingDescriptor`, `EnvironmentDescriptor`, typed streams, spatial/temporal semantics, constraints, embodiment, lineage) and normative compatibility rules. |
 | **Native Format Mappings** | [`mappings/`](mappings/) | Bidirectional projections between native community artifacts and the semantic model, gap classifications, and non-destructive gap-handling rules (for example, [`mappings/lerobot.md`](mappings/lerobot.md)). |
-| **Distribution & Discovery Bindings** | [`bindings/`](bindings/) | Projections onto packaging, catalog, and runtime-discovery surfaces: serving discovery and load reports ([`bindings/serving-discovery.md`](bindings/serving-discovery.md), placeholder), OCI ModelCar annotations *(planned)*, and Model Registry properties *(planned)*. |
+| **Distribution & Discovery Bindings** | [`bindings/`](bindings/) | Projections onto packaging, catalog, and runtime-discovery surfaces: serving discovery and load reports ([`bindings/serving-discovery.md`](bindings/serving-discovery.md)), OCI ModelCar annotations ([`bindings/oci-modelcar.md`](bindings/oci-modelcar.md)), and Model Registry properties *(planned)*. |
 
 ## Where Descriptors Live
 
@@ -33,4 +33,5 @@ Real artifacts omit many fields. Attributes in these specifications are nullable
 | --- | --- | --- |
 | [`semantic-model.md`](semantic-model.md) | Draft (`0.1.0`) | Format-agnostic domain descriptors, typed streams, cross-cutting facets, compatibility rules, and SemVer evolution rules. |
 | [`mappings/lerobot.md`](mappings/lerobot.md) | Draft (`0.1.0`) | LeRobot v3 dataset and v0.7.0 checkpoint mapping, gap classification, `README.md` YAML frontmatter rules, worked examples, and upstream RFE table. |
-| [`bindings/serving-discovery.md`](bindings/serving-discovery.md) | Placeholder (`0.1.0`) | Notes for projecting serving discovery interfaces (vLLM-Omni `policy_server_config`, SGLang, LeRobot Zenoh) and load reports onto `ServingDescriptor`. |
+| [`bindings/serving-discovery.md`](bindings/serving-discovery.md) | Draft (`0.1.0`) | Projections from serving discovery interfaces (vLLM-Omni `policy_server_config`, SGLang, LeRobot Zenoh), structured load reports, and model-plus-wrapper derivations onto `ServingDescriptor`. |
+| [`bindings/oci-modelcar.md`](bindings/oci-modelcar.md) | Draft (`0.1.0`) | Bounded projection from `ModelDescriptor` / `DatasetDescriptor` and validation status onto flat OCI ModelCar image annotations (`io.github.open-physical-ai.*`). |
