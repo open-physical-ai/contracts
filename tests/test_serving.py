@@ -1125,3 +1125,133 @@ def test_empty_cameras_remediation_explains_schema_mutation_when_unmaterialized(
     assert remediation.startswith("Serve with a runtime that applies empty_cameras")
     assert "observation.images.empty_camera_0" in remediation
     assert "vllm-project/vllm-omni#13123" not in remediation
+
+
+def test_project_serving_discovery_maps_vllm_omni_and_never_guesses_camera_keys():
+    from physical_ai_contracts._serving import project_serving_discovery
+
+    # vLLM-Omni policy_server_config: counts/booleans never synthesize input keys.
+    vllm = project_serving_discovery(
+        handshake={
+            "image_resolution": [224, 224],
+            "action_dim": 7,
+            "action_horizon": 50,
+            "max_action_horizon": 50,
+            "needs_session_id": False,
+            "supports_close_session": False,
+            "n_external_cameras": 2,
+            "needs_wrist_camera": True,
+        },
+        name="ws://example/openpi/policy",
+    )
+    assert vllm.protocol == "openpi_websocket"
+    assert vllm.stateful is False
+    assert vllm.inputs == {}
+    assert set(vllm.outputs) == {"action"}
+    assert vllm.outputs["action"].width == 7
+    assert vllm.outputs["action"].intent == "command"
+    assert vllm.outputs["action"].temporal.horizon == 50
+    assert vllm.outputs["action"].temporal.max_horizon == 50
+
+    # Multi-key action_keys keeps per-key widths unknown (None); explicit
+    # image_feature_keys projects CameraStream entries with resolution.
+    multi = project_serving_discovery(
+        discovery={
+            "protocol": "openpi_websocket",
+            "action_dim": 14,
+            "action_keys": ["left_arm", "right_arm"],
+            "action_horizon": 20,
+            "image_resolution": [224, 224],
+            "image_feature_keys": [
+                "observation.images.top",
+                "observation.images.wrist",
+            ],
+            "needs_session_id": True,
+            "runtime": "vllm-omni",
+            "version": "0.35.0",
+            "model_id": "lerobot/pi05_aloha",
+            "revision": "a" * 40,
+        }
+    )
+    assert multi.stateful is True
+    assert multi.runtime.name == "vllm-omni"
+    assert multi.runtime.version == "0.35.0"
+    assert multi.model.locator == "lerobot/pi05_aloha"
+    assert multi.model.revision == "a" * 40
+    assert set(multi.outputs) == {"left_arm", "right_arm"}
+    assert multi.outputs["left_arm"].width is None
+    assert multi.outputs["right_arm"].width is None
+    assert multi.outputs["left_arm"].temporal.horizon == 20
+    assert set(multi.inputs) == {"observation.images.top", "observation.images.wrist"}
+    assert multi.inputs["observation.images.top"].resolution == (224, 224)
+
+    # Conflicting handshake vs discovery action_dim leaves width unknown (None).
+    conflict = project_serving_discovery(
+        handshake={"action_dim": 7, "action_horizon": 10},
+        discovery={"action_dim": 14, "action_horizon": 10},
+    )
+    assert conflict.outputs["action"].width is None
+    assert conflict.outputs["action"].temporal.horizon == 10
+
+
+def test_vllm_omni_loader_check_derives_serving_descriptor_and_propagates_fallback():
+    commit = "1" * 40
+    loaded_commit = "2" * 40
+    evidence = ArtifactEvidence(
+        documents={
+            "config.json": _config(),
+            "policy_preprocessor.json": _preprocessor(),
+            "policy_postprocessor.json": _postprocessor(),
+            "norm.safetensors": _stats(),
+            "post.safetensors": _stats(),
+        },
+        file_listing=[
+            "config.json",
+            "policy_preprocessor.json",
+            "policy_postprocessor.json",
+            "norm.safetensors",
+            "post.safetensors",
+        ],
+        file_listing_complete=True,
+        uri=f"hf://models/acme/pi05_test@{commit}",
+    )
+    report = check_compatibility(evidence, target=TARGET)
+    sd = report["serving_descriptor"]
+    assert sd["schema_version"] == "0.1.0"
+    assert sd["protocol"] == "openpi_websocket"
+    assert sd["stateful"] is False
+    assert sd["runtime"] == {"name": "vllm-omni", "version": "v0.34.0"}
+    assert sd["model"] == {
+        "locator": "hf://models/acme/pi05_test",
+        "revision": commit,
+    }
+    assert sd["inputs"]["observation.state"]["normalization"]["state"] == "internal"
+    assert sd["outputs"]["action"]["normalization"]["state"] == "raw"
+
+    # Reported fallback flips external output normalization back to normalized
+    # and records the replica's realized revision and binding name.
+    fallback_report = check_compatibility(
+        evidence,
+        target=TARGET,
+        target_options={
+            "load_report": {
+                "format_version": 1,
+                "revision": loaded_commit,
+                "normalizer": "IDENTITY",
+                "stats_source": None,
+                "fallback_events": ["identity_fallback"],
+            },
+            "replica_binding": "pod/pi05-0",
+        },
+    )
+    fb_sd = fallback_report["serving_descriptor"]
+    assert fb_sd["name"] == "pod/pi05-0"
+    assert fb_sd["model"]["revision"] == loaded_commit
+    assert fb_sd["outputs"]["action"]["normalization"]["state"] == "normalized"
+
+    # Non-pi05 checkpoint is not_applicable and omits serving_descriptor.
+    act_report = check_compatibility(
+        _evidence({"config.json": json.dumps({"type": "act"})}),
+        target=TARGET,
+    )
+    assert "serving_descriptor" not in act_report

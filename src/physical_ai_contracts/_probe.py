@@ -7,6 +7,7 @@ from urllib.error import HTTPError, URLError
 from urllib.request import urlopen
 
 from ._report import CheckResult, Finding, Status, combine_statuses
+from ._serving import project_serving_discovery
 from ._wire import WireConnection, WireError, WireResponse, validate_endpoint
 from .reports import ProbeReport, with_producer
 
@@ -902,6 +903,12 @@ def probe_endpoint(
             tuple(advertised_findings),
         ),
     ]
+    serving_descriptor = project_serving_discovery(
+        handshake,
+        discovery,
+        name=endpoint,
+        protocol="openpi_websocket" if profile == "openpi" else None,
+    )
     report = {
         "endpoint": endpoint,
         "reachability": checks[0].as_dict(),
@@ -910,6 +917,7 @@ def probe_endpoint(
         "advertised": checks[3].as_dict(),
         "handshake": handshake,
         "discovery": discovery,
+        "descriptor": serving_descriptor.to_dict(),
         "status": combine_statuses(check.status for check in checks),
         "findings": [
             finding.as_dict() for check in checks for finding in check.findings

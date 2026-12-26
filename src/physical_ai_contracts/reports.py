@@ -385,6 +385,7 @@ class ProbeReport(TypedDict):
     report_format_version: int
     discovery_findings: NotRequired[list[FindingDict]]
     handshake_findings: NotRequired[list[FindingDict]]
+    descriptor: NotRequired[dict[str, Any]]
 
 
 class TrainingConfiguration(TypedDict):
@@ -485,6 +486,7 @@ class CompatibilityReport(TypedDict):
     action_semantics: NotRequired[ActionSemanticsDict]
     benchmark: NotRequired[BenchmarkRequirementsDict]
     served_load: NotRequired[ServedLoadDict]
+    serving_descriptor: NotRequired[dict[str, Any]]
     stream_bindings: NotRequired[list[StreamBindingDict]]
     locator: NotRequired[VersionedReferenceDict | None]
     lineage: NotRequired[dict[str, VersionedReferenceDict]]
