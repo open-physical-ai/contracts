@@ -1265,3 +1265,250 @@ def test_cli_curate_push_http_errors_omit_usage_banner(tmp_path, capsys, monkeyp
         err = capsys.readouterr().err
         assert expected_hint in err
         assert "usage:" not in err
+
+
+def test_analyze_curation_hub_resolves_unpinned_revisions_with_precedence_and_fallback(
+    tmp_path, monkeypatch
+):
+    import huggingface_hub
+    from huggingface_hub import constants
+
+    monkeypatch.setattr(constants, "HF_HUB_CACHE", str(tmp_path / "cache"))
+    monkeypatch.setattr(constants, "HF_HUB_OFFLINE", False)
+
+    sample = load("pi05_libero_checkpoint")
+    model_sha = "1" * 40
+    base_sha = "a" * 40
+    dataset_sha = "b" * 40
+    native_sha = "c" * 40
+
+    docs = {
+        name: (val if isinstance(val, str) else json.dumps(val)).encode()
+        for name, val in sample["documents"].items()
+        if name != "README.md"
+    }
+    docs["adapter_config.json"] = json.dumps(
+        {
+            "base_model_name_or_path": "acme/native_pinned",
+            "revision": native_sha,
+        }
+    ).encode()
+    docs["README.md"] = _greenfield_readme(sample).encode()
+
+    class _HttpError(huggingface_hub.errors.HfHubHTTPError):
+        def __init__(self, status_code):
+            resp = type(
+                "Response",
+                (),
+                {"status_code": status_code, "headers": {}, "request": None},
+            )()
+            Exception.__init__(self, f"{status_code} Client Error")
+            self.response = resp
+
+    lookup_calls = []
+
+    def repo_info(_self, repo_id, *, repo_type="model", revision=None):
+        if (repo_id, repo_type) == ("acme/pi05_ft", "model"):
+            return type("Repo", (), {"sha": model_sha, "id": "acme/pi05_ft"})()
+        lookup_calls.append((repo_id, repo_type, revision))
+        if (repo_id, repo_type) == ("lerobot/pi05_libero_base", "model"):
+            return type(
+                "Repo", (), {"sha": base_sha, "id": "lerobot/pi05_libero_base"}
+            )()
+        if (repo_id, repo_type) == ("lerobot/pi05_libero", "model"):
+            return type(
+                "Repo", (), {"sha": base_sha, "id": "lerobot/pi05_libero_base"}
+            )()
+        if (repo_id, repo_type) == ("HuggingFaceVLA/libero", "dataset"):
+            return type(
+                "Repo", (), {"sha": dataset_sha, "id": "HuggingFaceVLA/libero"}
+            )()
+        if (repo_id, repo_type) == ("google/paligemma-3b-pt-224", "model"):
+            raise _HttpError(403)
+        raise _HttpError(404)
+
+    def tree(_self, repo_id, *, repo_type, revision, recursive):
+        for name, data in docs.items():
+            yield huggingface_hub.RepoFile(path=name, size=len(data), oid="2" * 40)
+
+    def download(repo_id, filename, *, repo_type, revision, local_files_only, **_):
+        path = tmp_path / "dl" / filename
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if not local_files_only:
+            path.write_bytes(docs[filename])
+        return str(path)
+
+    monkeypatch.setattr(huggingface_hub.HfApi, "repo_info", repo_info)
+    monkeypatch.setattr(huggingface_hub.HfApi, "list_repo_tree", tree)
+    monkeypatch.setattr(huggingface_hub, "hf_hub_download", download)
+
+    plan = analyze_curation(
+        "hf://acme/pi05_ft",
+        base_model=["lerobot/pi05_libero", "acme/native_pinned", "/local/not-a-hub-id"],
+    )
+    by_path = {s.path: s for s in plan.suggestions}
+
+    # Native adapter_config pin stays authoritative and never queries the Hub.
+    assert not any(call[0] == "acme/native_pinned" for call in lookup_calls)
+
+    assert by_path["revisions.lerobot/pi05_libero_base"].value == base_sha
+    assert (
+        "current Hugging Face Hub HEAD"
+        in by_path["revisions.lerobot/pi05_libero_base"].basis
+    )
+    assert (
+        "confirm before pinning" in by_path["revisions.lerobot/pi05_libero_base"].basis
+    )
+
+    assert by_path["revisions.lerobot/pi05_libero"].value == base_sha
+    assert (
+        "alias for lerobot/pi05_libero_base"
+        in by_path["revisions.lerobot/pi05_libero"].basis
+    )
+
+    assert by_path["revisions.HuggingFaceVLA/libero"].value == dataset_sha
+    assert "dataset" in by_path["revisions.HuggingFaceVLA/libero"].basis
+
+    # Gated 403 tokenizer degrades cleanly (remains missing, no suggestion).
+    assert "revisions.google/paligemma-3b-pt-224" not in by_path
+    assert "revisions.google/paligemma-3b-pt-224" in plan.missing_fields
+
+    # Invalid local path never queried on the Hub.
+    assert not any(call[0] == "/local/not-a-hub-id" for call in lookup_calls)
+
+    # Disabling resolve_revisions skips all Hub revision lookups.
+    lookup_calls.clear()
+    disabled = analyze_curation("hf://acme/pi05_ft", resolve_revisions=False)
+    assert lookup_calls == []
+    assert "revisions.lerobot/pi05_libero_base" not in {
+        s.path for s in disabled.suggestions
+    }
+
+
+def test_analyze_curation_offline_uses_cached_hub_head_without_network(
+    tmp_path, monkeypatch
+):
+    import huggingface_hub
+    from huggingface_hub import constants
+
+    from physical_ai_contracts._hf import _key, _publish
+
+    cache = tmp_path / "cache"
+    monkeypatch.setattr(constants, "HF_HUB_CACHE", str(cache))
+    monkeypatch.setattr(constants, "HF_HUB_OFFLINE", False)
+
+    sample = load("libero_dataset")
+    dup_sha = "d" * 40
+    upstream_sha = "e" * 40
+    endpoint = constants.ENDPOINT
+
+    # Seed paitool-v1 cache for the duplicated dataset and for upstream HEAD.
+    dup_records = cache / "paitool-v1" / _key(endpoint, "dataset", "fzdarsky/libero")
+    _publish(dup_records / f"ref-{_key(None)}.json", dup_sha)
+    _publish(dup_records / f"{dup_sha}.json", ["meta/info.json", "README.md"])
+    _publish(dup_records / f"{dup_sha}.repo.json", "fzdarsky/libero")
+
+    up_records = (
+        cache / "paitool-v1" / _key(endpoint, "dataset", "HuggingFaceVLA/libero")
+    )
+    _publish(up_records / f"ref-{_key(None)}.json", upstream_sha)
+
+    docs = {
+        "meta/info.json": json.dumps(sample["documents"]["meta/info.json"]).encode(),
+        "README.md": _greenfield_readme(sample).encode(),
+    }
+
+    def unexpected(*_args, **_kwargs):
+        pytest.fail("Offline curation must not query the Hub.")
+
+    def download(repo_id, filename, *, repo_type, revision, local_files_only, **_):
+        assert local_files_only is True
+        path = tmp_path / "dl" / filename
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(docs[filename])
+        return str(path)
+
+    monkeypatch.setattr(huggingface_hub.HfApi, "repo_info", unexpected)
+    monkeypatch.setattr(huggingface_hub, "hf_hub_download", download)
+
+    plan = analyze_curation(
+        "hf://datasets/fzdarsky/libero",
+        offline=True,
+        source_datasets=["HuggingFaceVLA/libero", "acme/uncached_dataset"],
+    )
+    by_path = {s.path: s for s in plan.suggestions}
+    assert by_path["revisions.HuggingFaceVLA/libero"].value == upstream_sha
+    assert (
+        "cached Hugging Face Hub HEAD"
+        in by_path["revisions.HuggingFaceVLA/libero"].basis
+    )
+    assert "revisions.acme/uncached_dataset" not in by_path
+    assert "revisions.acme/uncached_dataset" in plan.missing_fields
+
+
+def test_analyze_curation_local_dir_stays_offline_by_default_and_resolves_when_opted_in(
+    tmp_path, monkeypatch, capsys
+):
+    import huggingface_hub
+    from huggingface_hub import constants
+
+    monkeypatch.setattr(constants, "HF_HUB_CACHE", str(tmp_path / "cache"))
+    monkeypatch.setattr(constants, "HF_HUB_OFFLINE", False)
+
+    sample = load("pi05_libero_checkpoint")
+    root = _checkpoint_dir(tmp_path, sample, readme=_greenfield_readme(sample))
+    base_sha = "a" * 40
+    dataset_sha = "b" * 40
+    tok_sha = "c" * 40
+
+    calls = []
+
+    def repo_info(_self, repo_id, *, repo_type="model", revision=None):
+        calls.append((repo_id, repo_type))
+        mapping = {
+            ("lerobot/pi05_libero_base", "model"): base_sha,
+            ("HuggingFaceVLA/libero", "dataset"): dataset_sha,
+            ("google/paligemma-3b-pt-224", "model"): tok_sha,
+        }
+        return type("Repo", (), {"sha": mapping[(repo_id, repo_type)], "id": repo_id})()
+
+    monkeypatch.setattr(huggingface_hub.HfApi, "repo_info", repo_info)
+
+    # Default on local directory never touches the Hub.
+    local_plan = analyze_curation(root)
+    assert calls == []
+    assert "revisions.lerobot/pi05_libero_base" not in {
+        s.path for s in local_plan.suggestions
+    }
+
+    # Explicit opt-in resolves Hub HEADs for local directory.
+    opted_in = analyze_curation(root, resolve_revisions=True)
+    by_path = {s.path: s for s in opted_in.suggestions}
+    assert by_path["revisions.lerobot/pi05_libero_base"].value == base_sha
+    assert by_path["revisions.HuggingFaceVLA/libero"].value == dataset_sha
+    assert by_path["revisions.google/paligemma-3b-pt-224"].value == tok_sha
+
+    # CLI --resolve-revisions forwards opt-in to the wizard.
+    calls.clear()
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+    monkeypatch.setattr(sys.stderr, "isatty", lambda: True)
+    monkeypatch.setattr("builtins.input", _Replies())
+    out = tmp_path / "curated.md"
+    assert (
+        main(
+            [
+                "curate",
+                str(root),
+                "--resolve-revisions",
+                "--no-color",
+                "--output",
+                str(out),
+            ]
+        )
+        == 0
+    )
+    err = capsys.readouterr().err
+    assert base_sha in err
+    assert dataset_sha in err
+    assert tok_sha in err
+    assert base_sha in out.read_text(encoding="utf-8")

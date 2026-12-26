@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from hashlib import sha256
 from pathlib import Path
 from tempfile import NamedTemporaryFile
+from typing import Literal
 from urllib.parse import quote
 
 from ._evidence import (
@@ -454,3 +455,82 @@ def checkpoint_lineage_tree(hub, *, offline=False):
     tree = visit(hub, set())
     tree["repo_id"] = hub.repo_id
     return tree
+
+
+@dataclass(frozen=True)
+class HubRevisionLookup:
+    """Resolved HEAD commit for a bare Hub repository locator."""
+
+    commit: str
+    source: Literal["hub", "cache"]
+    canonical_repo_id: str | None = None
+
+
+def resolve_hub_revision(
+    repo_id: str,
+    *,
+    repo_type: Literal["model", "dataset"],
+    endpoint: str | None = None,
+    offline: bool = False,
+) -> HubRevisionLookup | None:
+    """Resolve the current or cached HEAD commit SHA for a bare Hub repo ID.
+
+    Best-effort metadata lookup for curation suggestions: returns ``None``
+    when the locator is not a standard ``<org>/<name>`` Hub ID, when the
+    ``hf`` extra is absent, when an offline cache lookup misses, or when the
+    Hub request fails (e.g., private/gated/deleted repository). Never
+    downloads repository files or weights.
+    """
+    if (
+        not isinstance(repo_id, str)
+        or not _MODEL_ID.fullmatch(repo_id)
+        or any(part in {".", ".."} for part in repo_id.split("/"))
+    ):
+        return None
+    if repo_type not in ("model", "dataset"):
+        return None
+    try:
+        from huggingface_hub import HfApi, constants
+        from huggingface_hub.errors import HfHubHTTPError, OfflineModeIsEnabled
+        from huggingface_hub.utils import httpx
+    except ImportError:
+        return None
+
+    target_endpoint = endpoint or constants.ENDPOINT
+    is_offline = offline or constants.HF_HUB_OFFLINE
+    if is_offline:
+        records = (
+            Path(constants.HF_HUB_CACHE)
+            / "paitool-v1"
+            / _key(target_endpoint, repo_type, repo_id)
+        )
+        alias = records / f"ref-{_key(None)}.json"
+        try:
+            commit = parse_json(read_small(alias))
+        except (FileNotFoundError, OSError, ValueError):
+            return None
+        if not isinstance(commit, str) or not _COMMIT.fullmatch(commit):
+            return None
+        canonical = None
+        try:
+            cached_id = parse_json(read_small(records / f"{commit}.repo.json"))
+            if isinstance(cached_id, str) and _MODEL_ID.fullmatch(cached_id):
+                canonical = cached_id
+        except (FileNotFoundError, OSError, ValueError):
+            pass
+        return HubRevisionLookup(commit, "cache", canonical)
+
+    try:
+        info = HfApi(endpoint=target_endpoint).repo_info(repo_id, repo_type=repo_type)
+    except (HfHubHTTPError, httpx.HTTPError, OfflineModeIsEnabled, OSError, ValueError):
+        return None
+    commit = getattr(info, "sha", None)
+    if not isinstance(commit, str) or not _COMMIT.fullmatch(commit):
+        return None
+    canonical_id = getattr(info, "id", None)
+    canonical = (
+        canonical_id
+        if isinstance(canonical_id, str) and _MODEL_ID.fullmatch(canonical_id)
+        else None
+    )
+    return HubRevisionLookup(commit, "hub", canonical)
