@@ -1064,3 +1064,64 @@ def test_vllm_omni_target_leaves_unverified_versions_unknown(target):
     )
     assert report["status"] == "unknown"
     assert any(f["code"] == "unsupported_target" for f in report["findings"])
+
+
+def test_empty_cameras_remediation_prioritizes_upstream_fix_when_slots_materialized():
+    cfg = json.loads(_config())
+    cfg["empty_cameras"] = 1
+    cfg["image_resolution"] = [224, 224]
+    cfg["input_features"]["observation.images.empty_camera_0"] = {
+        "type": "VISUAL",
+        "shape": [3, 224, 224],
+    }
+    report = check_compatibility(
+        _evidence(
+            {
+                "config.json": json.dumps(cfg),
+                "policy_preprocessor.json": _preprocessor(),
+                "policy_postprocessor.json": _postprocessor(),
+                "norm.safetensors": _stats(),
+                "post.safetensors": _stats(),
+            }
+        ),
+        target=TARGET,
+    )
+    check = _loader_check(report)
+    assert check["status"] == "fail"
+    finding = next(
+        f for f in check["findings"] if f["source"] == "config.json#/empty_cameras"
+    )
+    assert "already declared in input_features" in finding["detail"]
+    remediation = finding["remediation"]
+    assert remediation.startswith("Upgrade to a vLLM-Omni release")
+    assert "vllm-project/vllm-omni#13123" in remediation
+    assert "workaround" in remediation
+    assert "without mutating" in remediation
+    assert "Declare observation.images.empty_camera_0" not in remediation
+
+
+def test_empty_cameras_remediation_explains_schema_mutation_when_unmaterialized():
+    cfg = json.loads(_config())
+    cfg["empty_cameras"] = 1
+    report = check_compatibility(
+        _evidence(
+            {
+                "config.json": json.dumps(cfg),
+                "policy_preprocessor.json": _preprocessor(),
+                "policy_postprocessor.json": _postprocessor(),
+                "norm.safetensors": _stats(),
+                "post.safetensors": _stats(),
+            }
+        ),
+        target=TARGET,
+    )
+    check = _loader_check(report)
+    assert check["status"] == "fail"
+    finding = next(
+        f for f in check["findings"] if f["source"] == "config.json#/empty_cameras"
+    )
+    assert "mutates the input schema" in finding["detail"]
+    remediation = finding["remediation"]
+    assert remediation.startswith("Serve with a runtime that applies empty_cameras")
+    assert "observation.images.empty_camera_0" in remediation
+    assert "vllm-project/vllm-omni#13123" not in remediation
