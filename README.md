@@ -25,7 +25,7 @@ Run them in CI gates, curation workflows, or downstream evaluation and serving
 pipelines.
 
 - **Architecture & mental model:** [Semantic Information Model Overview](docs/architecture/semantic-model-overview.md)
-- **Normative specs (`v0.1.0`):** [Specifications Index](specs/README.md) ([core semantic model](specs/semantic-model.md), [LeRobot mapping & gap overlay](specs/mappings/lerobot.md), [serving discovery notes](specs/bindings/serving-discovery.md))
+- **Normative specs (`v0.1.0`):** [Specifications Index](specs/README.md) ([core semantic model](specs/semantic-model.md), [LeRobot mapping & gap overlay](specs/mappings/lerobot.md), [serving discovery binding](specs/bindings/serving-discovery.md), [OCI ModelCar binding](specs/bindings/oci-modelcar.md))
 - **Vocabulary & check statuses:** [Glossary](GLOSSARY.md) and [Check status semantics](docs/status-semantics.md)
 
 > **Early stage and experimental.** Checks cover a narrow set of robotics
