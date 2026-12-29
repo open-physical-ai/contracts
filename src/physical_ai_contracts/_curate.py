@@ -31,7 +31,14 @@ from ._evidence import (
 )
 from ._export import _render_repo_card, _split_card
 from ._hf import _MODEL_ID, _referenced_stats, resolve_hub_revision
-from ._lerobot import _LIBERO_DATASETS, _MAX_STATS_BYTES, _PRIMARY
+from ._lerobot import (
+    _DROID_DATASETS,
+    _DROID_EXTERIOR_LEAVES,
+    _DROID_WRIST_LEAVES,
+    _LIBERO_DATASETS,
+    _MAX_STATS_BYTES,
+    _PRIMARY,
+)
 from ._lerobot import validate as _validate_native
 from ._lerobot_ir import project_lerobot
 from ._model import (
@@ -428,6 +435,12 @@ _PAD_SLOT = {"optional": True, "absent_behavior": "black_frame_mask"}
 _KEY_HINTS = (
     ("agentview", {"location": "exterior", "role": "agentview"}),
     ("base_0_rgb", {"location": "exterior", "role": "agentview"}),
+    ("exterior_image_1_left", {"location": "exterior", "role": "agentview"}),
+    ("exterior_1_left", {"location": "exterior", "role": "agentview"}),
+    ("exterior_image_2_left", {"location": "exterior", "role": "agentview"}),
+    ("exterior_2_left", {"location": "exterior", "role": "agentview"}),
+    ("wrist_image_left", {"location": "wrist"}),
+    ("wrist_left", {"location": "wrist"}),
     ("cam_left_wrist", {"location": "wrist", "side": "left"}),
     ("left_wrist", {"location": "wrist", "side": "left"}),
     ("cam_right_wrist", {"location": "wrist", "side": "right"}),
@@ -729,6 +742,98 @@ def _motor_named_identity(descriptor, width, platforms, name_check):
     )
 
 
+_DROID_EMBODIMENT = {
+    "platform": "franka_panda",
+    "variant": "droid_fr3",
+    "end_effector": "robotiq_2f_85",
+    "morphology": "single_arm",
+}
+_DROID_BASIS = (
+    "the DROID platform pairs a 7-DoF Franka arm with a Robotiq 2F-85 "
+    "gripper (specs/mappings/lerobot.md §5.4)"
+)
+_DROID_RATE_BASIS = (
+    "DROID trajectories and policies run at 15 Hz (specs/mappings/lerobot.md §5.4)"
+)
+_DROID_STATE = {
+    "role": "proprioception",
+    "mode": "absolute",
+    "groups": [
+        {
+            "name": "arm_joints",
+            "indices": "0..6",
+            "quantity": "joint_position",
+            "unit": "rad",
+        },
+        {
+            "name": "gripper",
+            "indices": [7],
+            "quantity": "gripper_opening",
+            "unit": "normalized",
+            "gripper": "continuous_0_1_open_low",
+        },
+    ],
+}
+_DROID_STATE_BASIS = (
+    "DROID 8-dim joint state: 7 arm joint positions (rad) + 1 Robotiq gripper "
+    "position (0=open, 1=closed; specs/mappings/lerobot.md §5.4)"
+)
+_DROID_ACTION = {
+    "role": "control_target",
+    "mode": "absolute",
+    "groups": [
+        {
+            "name": "arm_joints",
+            "indices": "0..6",
+            "quantity": "joint_position",
+            "unit": "rad",
+        },
+        {
+            "name": "gripper",
+            "indices": [7],
+            "quantity": "gripper_opening",
+            "unit": "normalized",
+            "gripper": "binary_0_1_open_low",
+        },
+    ],
+}
+_DROID_ACTION_BASIS = (
+    "DROID absolute joint-position convention (PolaRiS / RoboLab / OpenPI "
+    "pi05_droid_jointpos; edit to quantity: joint_velocity, unit: rad/s if "
+    "this artifact outputs joint velocities — specs/mappings/lerobot.md §5.4)"
+)
+
+
+def _droid_identity(descriptor):
+    streams = _streams_of(descriptor)
+    has_state8 = any(
+        isinstance(stream, VectorStream) and stream.width == 8
+        for key, stream in streams.items()
+        if key == "observation.state"
+    )
+    if isinstance(descriptor, DatasetDescriptor):
+        if _repo_id(descriptor) in _DROID_DATASETS:
+            return True
+    else:
+        lineage = descriptor.lineage
+        if lineage is not None:
+            locators = {ref.locator for ref in lineage.base_model} | {
+                ref.locator for ref in lineage.datasets
+            }
+            if locators & _DROID_DATASETS and has_state8:
+                return True
+    cam_leaves = {
+        key.rsplit(".", 1)[-1].lower()
+        for key, stream in streams.items()
+        if isinstance(stream, (CameraStream, DepthStream))
+    }
+    return bool(
+        has_state8
+        and (cam_leaves & _DROID_EXTERIOR_LEAVES)
+        and (cam_leaves & _DROID_WRIST_LEAVES)
+    )
+
+
 def _has_constraint(descriptor, predicate):
     return any(predicate(constraint) for constraint in descriptor.constraints)
 
@@ -784,6 +889,29 @@ def _profile_suggestions(descriptor, kind, missing):
         ):
             suggestions.append(
                 Suggestion("constraints", _LIBERO_CONSTRAINTS, _LIBERO_CONSTRAINT_BASIS)
+            )
+    elif _droid_identity(descriptor):
+        if _embodiment_gaps(descriptor.embodiment):
+            suggestions.append(
+                Suggestion("embodiment", _DROID_EMBODIMENT, _DROID_BASIS)
+            )
+        if kind == "checkpoint" and "rate_hz" in missing:
+            suggestions.append(Suggestion("rate_hz", 15, _DROID_RATE_BASIS))
+        _suggest_vector(
+            streams,
+            "observation.state",
+            _DROID_STATE,
+            _DROID_STATE_BASIS,
+            suggestions,
+        )
+        action_stream = streams.get("action")
+        if isinstance(action_stream, VectorStream) and action_stream.width == 8:
+            _suggest_vector(
+                streams,
+                "action",
+                _DROID_ACTION,
+                _DROID_ACTION_BASIS,
+                suggestions,
             )
     elif _motor_named_identity(descriptor, 14, ("aloha",), str.__instancecheck__):
         if _embodiment_gaps(descriptor.embodiment):

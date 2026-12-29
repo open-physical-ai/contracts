@@ -1,5 +1,6 @@
 """Harness-agnostic checks of a candidate against runner-supplied requirements."""
 
+import math
 from collections.abc import Mapping
 from pathlib import Path
 
@@ -19,6 +20,7 @@ from ._model import (
     ReferenceMode,
     Side,
     StreamRole,
+    Temporal,
     VectorStream,
 )
 from ._pi05 import _libero_padding
@@ -88,6 +90,7 @@ _ENVIRONMENT_KEYS = frozenset(
         "embodiment",
         "frame",
         "axis_convention",
+        "rate_hz",
         "state_mode",
         "state_groups",
         "action_groups",
@@ -304,10 +307,16 @@ def _validate_environment(value):
     task_instruction = value.get("task_instruction")
     if task_instruction is not None and type(task_instruction) is not bool:
         raise ValueError("Environment 'task_instruction' must be a boolean.")
+    rate_hz = value.get("rate_hz")
+    if rate_hz is not None and (
+        type(rate_hz) not in (int, float) or not math.isfinite(rate_hz) or rate_hz <= 0
+    ):
+        raise ValueError("Environment 'rate_hz' must be a positive finite number.")
     return {
         "embodiment": embodiment,
         "frame": frame.strip() if isinstance(frame, str) else None,
         "axis_convention": axis,
+        "rate_hz": float(rate_hz) if rate_hz is not None else None,
         "state_mode": state_mode,
         "state_groups": parsed_groups["state_groups"],
         "action_groups": parsed_groups["action_groups"],
@@ -399,25 +408,36 @@ def _environment_descriptor(requirements):
         action_groups = env_spec["action_groups"]
         frame = env_spec["frame"]
         axis = env_spec["axis_convention"]
+        rate_hz = env_spec["rate_hz"]
         state_mode = env_spec["state_mode"]
         include_language = env_spec["task_instruction"]
         camera_specs = env_spec["cameras"]
     elif libero:
         embodiment = Embodiment(
-            platform="franka_panda", variant="libero_panda", morphology="single_arm"
+            platform="franka_panda",
+            variant="libero_panda",
+            end_effector="franka_hand",
+            morphology="single_arm",
         )
         state_groups, action_groups = _libero_groups(mode)
         frame = "base_link"
         axis = "ROS_FLU"
+        rate_hz = None
         state_mode = "absolute"
         include_language = True
         camera_specs = {}
     else:
         embodiment = None
         state_groups, action_groups = (), ()
-        frame = axis = state_mode = None
+        frame = axis = rate_hz = state_mode = None
         include_language = False
         camera_specs = {}
+    sample_temporal = (
+        Temporal(kind="sample", rate_hz=rate_hz) if rate_hz is not None else None
+    )
+    action_temporal = (
+        Temporal(kind="window", rate_hz=rate_hz) if rate_hz is not None else None
+    )
     outputs: dict = {}
     for role, resolution in cameras.items():
         default_loc, default_mount = _ROLE_PLACEMENTS.get(role, (None, None))
@@ -435,6 +455,7 @@ def _environment_descriptor(requirements):
             location=location,
             mount=mount,
             side=side,
+            temporal=sample_temporal,
             normalization=Normalization(state="raw"),
         )
     outputs["observation.state"] = VectorStream(
@@ -443,6 +464,7 @@ def _environment_descriptor(requirements):
         mode=state_mode,
         frame=frame,
         axis_convention=axis,
+        temporal=sample_temporal,
         normalization=Normalization(state="raw"),
         groups=state_groups,
     )
@@ -457,6 +479,7 @@ def _environment_descriptor(requirements):
             mode=mode,
             frame=frame,
             axis_convention=axis,
+            temporal=action_temporal,
             normalization=Normalization(state="raw"),
             groups=action_groups,
         )

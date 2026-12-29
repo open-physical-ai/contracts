@@ -564,6 +564,22 @@ _LIBERO_DATASETS = {
     "lerobot/libero",
     "physical-intelligence/libero",
 }
+_DROID_DATASETS = {
+    "cadene/droid_1.0.1",
+    "lerobot/droid_1.0.1",
+    "lerobot/droid_100",
+    "physical-intelligence/droid",
+    "droid/droid",
+}
+_DROID_EXTERIOR_LEAVES = frozenset(
+    {
+        "exterior_1_left",
+        "exterior_image_1_left",
+        "exterior_2_left",
+        "exterior_image_2_left",
+    }
+)
+_DROID_WRIST_LEAVES = frozenset({"wrist_left", "wrist_image_left"})
 _LIBERO_DATASET_URI = (
     "hf://datasets/HuggingFaceVLA/libero@86958911c0f959db2bbbdb107eb3e17c5f9c798e"
 )
@@ -590,6 +606,18 @@ _LIBERO_CONVENTIONS = {
         [7],
         "LIBERO end-effector translation delta (3), axis-angle rotation delta (3), gripper command (1)",
         "https://github.com/allenai/vla-evaluation-harness/blob/9b9e6ec61f64bd55e40575a5f661a6d36320c17f/src/vla_eval/benchmarks/libero/benchmark.py#L310-L315",
+    ),
+}
+_DROID_CONVENTIONS = {
+    "observation.state": (
+        [8],
+        "DROID 7 arm joint positions (rad) + 1 Robotiq gripper position",
+        "https://github.com/Physical-Intelligence/openpi/blob/215abfb217dbac7d5f1273282331b9b1866c0479/src/openpi/policies/droid_policy.py#L34-L41",
+    ),
+    "action": (
+        [8],
+        "DROID 8-dim joint action (7 arm joints + 1 gripper; joint_position vs. joint_velocity not established from native metadata)",
+        "https://github.com/Physical-Intelligence/openpi/blob/215abfb217dbac7d5f1273282331b9b1866c0479/src/openpi/policies/droid_policy.py#L18-L45",
     ),
 }
 
@@ -623,6 +651,40 @@ def _interpret_features(result, native, evidence, summaries, action_mode):
         and all(claim["locator"] in _LIBERO_DATASETS for claim in datasets)
         else []
     )
+    droid_sources: list[str] = []
+    if not libero_sources:
+        if (
+            native.kind == "dataset"
+            and isinstance(uri, str)
+            and any(
+                uri.startswith(f"hf://datasets/{repo}@")
+                or uri == f"hf://datasets/{repo}"
+                for repo in _DROID_DATASETS
+            )
+        ):
+            droid_sources = [uri]
+        elif (
+            native.kind == "checkpoint"
+            and datasets
+            and all(claim["locator"] in _DROID_DATASETS for claim in datasets)
+        ):
+            droid_sources = [claim["source"] for claim in datasets]
+        else:
+            cam_leaves = {
+                feature["name"].rsplit(".", 1)[-1].lower(): feature["source"]
+                for feature in result["features"]
+                if feature.get("declared_type") in {"VISUAL", "image", "video"}
+            }
+            ext_hit = next(
+                (cam_leaves[k] for k in _DROID_EXTERIOR_LEAVES if k in cam_leaves),
+                None,
+            )
+            wrist_hit = next(
+                (cam_leaves[k] for k in _DROID_WRIST_LEAVES if k in cam_leaves),
+                None,
+            )
+            if ext_hit and wrist_hit:
+                droid_sources = [ext_hit, wrist_hit]
     post_steps = (
         result["contract"].get("policy_postprocessor.json", {}).get("value", [])
     )
@@ -676,6 +738,17 @@ def _interpret_features(result, native, evidence, summaries, action_mode):
                     "value": "delta",
                     "inferred": True,
                     "source": reference,
+                }
+        elif (
+            droid_sources and name in _DROID_CONVENTIONS and "semantics" not in feature
+        ):
+            d_shape, d_value, d_ref = _DROID_CONVENTIONS[name]
+            if feature["shape"] == d_shape:
+                feature["semantics"] = {
+                    "value": d_value,
+                    "inferred": True,
+                    "convention": "DROID",
+                    "evidence": [feature["source"], *droid_sources, d_ref],
                 }
         if name == "action" and action_mode is not None:
             semantics = feature.setdefault("semantics", {})
