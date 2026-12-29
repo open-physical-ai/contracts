@@ -1249,9 +1249,16 @@ def test_vllm_omni_loader_check_derives_serving_descriptor_and_propagates_fallba
     assert fb_sd["model"]["revision"] == loaded_commit
     assert fb_sd["outputs"]["action"]["normalization"]["state"] == "normalized"
 
-    # Non-pi05 checkpoint is not_applicable and omits serving_descriptor.
+    # Non-pi05 and unrecognized checkpoints omit serving_descriptor.
     act_report = check_compatibility(
         _evidence({"config.json": json.dumps({"type": "act"})}),
         target=TARGET,
     )
     assert "serving_descriptor" not in act_report
+
+    unknown_report = check_compatibility(
+        _evidence({"config.json": json.dumps({"architectures": ["DreamZero"]})}),
+        target=TARGET,
+    )
+    assert unknown_report["status"] == "unknown"
+    assert "serving_descriptor" not in unknown_report

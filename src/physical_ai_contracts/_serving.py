@@ -934,7 +934,7 @@ def check_vllm_omni_loader(
             "binding": binding,
         },
     }
-    if loader_check.status != "not_applicable":
+    if description.get("policy_type") == "pi05":
         projected = project_lerobot(view, kind="checkpoint")
         if isinstance(projected.descriptor, ModelDescriptor):
             serving_desc = derive_vllm_omni_serving_descriptor(
