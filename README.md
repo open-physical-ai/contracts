@@ -26,7 +26,7 @@ pipelines.
 
 - **Architecture & mental model:** [Semantic Information Model Overview](docs/architecture/semantic-model-overview.md)
 - **Normative specs (`v0.1.0`):** [Specifications Index](specs/README.md) ([core semantic model](specs/semantic-model.md), [LeRobot mapping & gap overlay](specs/mappings/lerobot.md), [serving discovery binding](specs/bindings/serving-discovery.md), [OCI ModelCar binding](specs/bindings/oci-modelcar.md))
-- **Vocabulary & check statuses:** [Glossary](GLOSSARY.md) and [Check status semantics](docs/status-semantics.md)
+- **Vocabulary, statuses & guides:** [Glossary](GLOSSARY.md), [Check status semantics](docs/status-semantics.md), [Finding codes reference](docs/finding-codes.md), and [Benchmark requirements guide](docs/benchmark-requirements.md)
 
 > **Early stage and experimental.** Checks cover a narrow set of robotics
 > formats (LeRobot v3 datasets, LeRobot v0.7.0 checkpoints, and single-arm /
