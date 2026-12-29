@@ -464,3 +464,248 @@ def test_requirements_cli_wiring(tmp_path, capsys):
     text = capsys.readouterr().out
     assert "Benchmark requirements (libero_object): PASS" in text
     assert "Policy constraints:" in text
+
+
+def test_droid_joint_position_environment_matches_and_rejects_mismatches():
+    def _droid_candidate(*, rate_hz=15, end_effector="robotiq_2f_85"):
+        cfg = {
+            "type": "pi05",
+            "chunk_size": 10,
+            "n_action_steps": 10,
+            "n_obs_steps": 1,
+            "image_resolution": [224, 224],
+            "normalization_mapping": {
+                "VISUAL": "IDENTITY",
+                "STATE": "IDENTITY",
+                "ACTION": "IDENTITY",
+            },
+            "input_features": {
+                "observation.images.exterior_1_left": {
+                    "type": "VISUAL",
+                    "shape": [3, 224, 224],
+                },
+                "observation.images.wrist_left": {
+                    "type": "VISUAL",
+                    "shape": [3, 224, 224],
+                },
+                "observation.state": {"type": "STATE", "shape": [8]},
+            },
+            "output_features": {"action": {"type": "ACTION", "shape": [8]}},
+        }
+        card = (
+            "---\n"
+            "datasets:\n"
+            "  - lerobot/droid_1.0.1\n"
+            "physical_ai_contract:\n"
+            '  schema_version: "0.1.0"\n'
+            "  embodiment:\n"
+            "    platform: franka_panda\n"
+            "    variant: droid_fr3\n"
+            f"    end_effector: {end_effector}\n"
+            "    morphology: single_arm\n"
+            f"  rate_hz: {rate_hz}\n"
+            "  streams:\n"
+            "    observation.images.exterior_1_left:\n"
+            "      location: exterior\n"
+            "      role: agentview\n"
+            "    observation.images.wrist_left:\n"
+            "      location: wrist\n"
+            "    observation.state:\n"
+            "      role: proprioception\n"
+            "      mode: absolute\n"
+            "      groups:\n"
+            '        - {name: arm_joints, indices: "0..6", quantity: joint_position, unit: rad}\n'
+            "        - {name: gripper, indices: [7], quantity: gripper_opening, unit: normalized, gripper: continuous_0_1_open_low}\n"
+            "    action:\n"
+            "      role: control_target\n"
+            "      mode: absolute\n"
+            "      groups:\n"
+            '        - {name: arm_joints, indices: "0..6", quantity: joint_position, unit: rad}\n'
+            "        - {name: gripper, indices: [7], quantity: gripper_opening, unit: normalized, gripper: binary_0_1_open_low}\n"
+            "---\n"
+        )
+        return ArtifactEvidence(
+            documents={
+                "config.json": json.dumps(cfg),
+                "policy_preprocessor.json": json.dumps(
+                    {
+                        "steps": [
+                            {
+                                "registry_name": "normalizer_processor",
+                                "config": {
+                                    "features": {
+                                        "observation.state": {
+                                            "type": "STATE",
+                                            "shape": [8],
+                                        }
+                                    },
+                                    "norm_map": {"STATE": "IDENTITY"},
+                                },
+                            }
+                        ]
+                    }
+                ),
+                "policy_postprocessor.json": json.dumps(
+                    {
+                        "steps": [
+                            {
+                                "registry_name": "unnormalizer_processor",
+                                "config": {
+                                    "features": {
+                                        "action": {"type": "ACTION", "shape": [8]}
+                                    },
+                                    "norm_map": {"ACTION": "IDENTITY"},
+                                },
+                            }
+                        ]
+                    }
+                ),
+                "README.md": card,
+            },
+            file_listing=[
+                "config.json",
+                "policy_preprocessor.json",
+                "policy_postprocessor.json",
+                "README.md",
+            ],
+            file_listing_complete=True,
+        )
+
+    droid_requirements = {
+        "suite": "droid_jointpos_custom",
+        "cameras": {"agentview": [224, 224], "wrist": [224, 224]},
+        "state_width": 8,
+        "action_width": 8,
+        "action_mode": "absolute",
+        "chunk_size": 10,
+        "environment": {
+            "embodiment": {
+                "platform": "franka_panda",
+                "variant": "droid_fr3",
+                "end_effector": "robotiq_2f_85",
+                "morphology": "single_arm",
+            },
+            "rate_hz": 15,
+            "task_instruction": True,
+            "state_mode": "absolute",
+            "state_groups": [
+                {
+                    "name": "arm_joints",
+                    "indices": "0..6",
+                    "quantity": "joint_position",
+                    "unit": "rad",
+                },
+                {
+                    "name": "gripper",
+                    "indices": [7],
+                    "quantity": "gripper_opening",
+                    "unit": "normalized",
+                    "gripper": "continuous_0_1_open_low",
+                },
+            ],
+            "action_groups": [
+                {
+                    "name": "arm_joints",
+                    "indices": "0..6",
+                    "quantity": "joint_position",
+                    "unit": "rad",
+                },
+                {
+                    "name": "gripper",
+                    "indices": [7],
+                    "quantity": "gripper_opening",
+                    "unit": "normalized",
+                    "gripper": "binary_0_1_open_low",
+                },
+            ],
+        },
+    }
+
+    ok = check_compatibility(_droid_candidate(), requirements=droid_requirements)
+    assert ok["status"] == "pass"
+    bindings = {
+        (b["direction"], b["consumer_key"]): b["producer_key"]
+        for b in ok["stream_bindings"]
+    }
+    assert (
+        bindings[("observation", "observation.images.exterior_1_left")] == "agentview"
+    )
+    assert bindings[("observation", "observation.images.wrist_left")] == "wrist"
+    assert bindings[("action", "action")] == "action"
+
+    # Rate mismatch (10 Hz checkpoint vs 15 Hz DROID environment) fails loud.
+    slow = check_compatibility(
+        _droid_candidate(rate_hz=10), requirements=droid_requirements
+    )
+    assert slow["status"] == "fail"
+    assert any("rate_hz" in (f.get("detail") or "") for f in slow["findings"])
+
+    # End-effector mismatch (franka_hand vs robotiq_2f_85) fails loud.
+    wrong_ee = check_compatibility(
+        _droid_candidate(end_effector="franka_hand"), requirements=droid_requirements
+    )
+    assert wrong_ee["status"] == "fail"
+    assert any(
+        f["code"] == "embodiment_end_effector_mismatch" for f in wrong_ee["findings"]
+    )
+
+    # LIBERO float32[8] EE-pose checkpoint vs DROID float32[8] joint-position
+    # environment fails loud on semantics, action width/mode, rate, and gripper.
+    libero_card = (
+        "---\n"
+        "datasets:\n"
+        "  - HuggingFaceVLA/libero\n"
+        "physical_ai_contract:\n"
+        '  schema_version: "0.1.0"\n'
+        "  embodiment:\n"
+        "    platform: franka_panda\n"
+        "    variant: libero_panda\n"
+        "    end_effector: franka_hand\n"
+        "    morphology: single_arm\n"
+        "  rate_hz: 10\n"
+        "  streams:\n"
+        "    observation.images.image:\n"
+        "      location: exterior\n"
+        "      role: agentview\n"
+        "    observation.images.image2:\n"
+        "      location: wrist\n"
+        "    observation.state:\n"
+        "      role: proprioception\n"
+        "      frame: base_link\n"
+        "      axis_convention: ROS_FLU\n"
+        "      mode: absolute\n"
+        "      groups:\n"
+        '        - {name: ee_position, indices: "0..2", quantity: ee_position, unit: m}\n'
+        '        - {name: ee_orientation, indices: "3..5", quantity: ee_orientation, unit: rad, orientation: axis_angle}\n'
+        '        - {name: gripper, indices: "6..7", quantity: gripper_opening, unit: m}\n'
+        "    action:\n"
+        "      role: control_target\n"
+        "      frame: base_link\n"
+        "      axis_convention: ROS_FLU\n"
+        "      mode: delta\n"
+        "      groups:\n"
+        '        - {name: ee_position, indices: "0..2", quantity: ee_position, unit: m}\n'
+        '        - {name: ee_orientation, indices: "3..5", quantity: ee_orientation, unit: rad, orientation: axis_angle}\n'
+        "        - {name: gripper, indices: [6], quantity: gripper_opening, unit: normalized, mode: absolute, gripper: binary_neg1_pos1_open_low}\n"
+        "---\n"
+    )
+    libero_base = _pi05_candidate()
+    libero_ckpt = ArtifactEvidence(
+        documents={**libero_base.documents, "README.md": libero_card},
+        file_listing=[*libero_base.documents, "README.md"],
+        file_listing_complete=True,
+    )
+    collision = check_compatibility(libero_ckpt, requirements=droid_requirements)
+    assert collision["status"] == "fail"
+    assert any(
+        f["code"] == "embodiment_end_effector_mismatch" for f in collision["findings"]
+    )
+
+    # Invalid rate_hz values are rejected eagerly.
+    for bad_rate in (0, -5, True, "15"):
+        bad_req = {
+            **droid_requirements,
+            "environment": {**droid_requirements["environment"], "rate_hz": bad_rate},
+        }
+        with pytest.raises(ValueError, match="rate_hz"):
+            check_compatibility(_droid_candidate(), requirements=bad_req)

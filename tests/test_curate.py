@@ -1512,3 +1512,109 @@ def test_analyze_curation_local_dir_stays_offline_by_default_and_resolves_when_o
     assert dataset_sha in err
     assert tok_sha in err
     assert base_sha in out.read_text(encoding="utf-8")
+
+
+def test_droid_describe_curate_and_oci_export_end_effector_and_binary_gripper():
+    from physical_ai_contracts import describe, export_oci_annotations
+
+    droid_cfg = {
+        "type": "pi05",
+        "chunk_size": 10,
+        "n_action_steps": 10,
+        "n_obs_steps": 1,
+        "image_resolution": [224, 224],
+        "input_features": {
+            "observation.images.exterior_1_left": {
+                "type": "VISUAL",
+                "shape": [3, 224, 224],
+            },
+            "observation.images.wrist_left": {
+                "type": "VISUAL",
+                "shape": [3, 224, 224],
+            },
+            "observation.state": {"type": "STATE", "shape": [8]},
+        },
+        "output_features": {"action": {"type": "ACTION", "shape": [8]}},
+    }
+    droid_artifact = ArtifactEvidence(
+        documents={
+            "config.json": json.dumps(droid_cfg),
+            "policy_preprocessor.json": json.dumps({"steps": []}),
+            "policy_postprocessor.json": json.dumps({"steps": []}),
+            "README.md": "---\ndatasets:\n  - lerobot/droid_1.0.1\n---\n",
+        },
+        file_listing=[
+            "config.json",
+            "policy_preprocessor.json",
+            "policy_postprocessor.json",
+            "README.md",
+        ],
+        file_listing_complete=True,
+    )
+
+    # describe() emits "likely DROID ..." without guessing joint_position vs joint_velocity.
+    desc = describe(droid_artifact)
+    by_name = {f["name"]: f for f in desc["features"]}
+    assert by_name["observation.state"]["semantics"]["inferred"] is True
+    assert by_name["observation.state"]["semantics"]["convention"] == "DROID"
+    assert by_name["action"]["semantics"]["inferred"] is True
+    assert by_name["action"]["semantics"]["convention"] == "DROID"
+    assert "action_mode" not in by_name["action"]["semantics"]
+
+    # Negative control: plain 8/8 checkpoint with generic cameras never triggers DROID.
+    generic_cfg = {
+        **droid_cfg,
+        "input_features": {
+            "observation.images.cam_a": {"type": "VISUAL", "shape": [3, 224, 224]},
+            "observation.images.cam_b": {"type": "VISUAL", "shape": [3, 224, 224]},
+            "observation.state": {"type": "STATE", "shape": [8]},
+        },
+    }
+    generic = ArtifactEvidence(documents={"config.json": json.dumps(generic_cfg)})
+    generic_desc = describe(generic)
+    assert all("semantics" not in f for f in generic_desc["features"])
+    assert "embodiment" not in heuristics(analyze_curation(generic))
+
+    # analyze_curation suggests DROID embodiment (with end_effector), 15 Hz, cameras, and 7+1 groups.
+    plan = analyze_curation(droid_artifact, kind="checkpoint")
+    found = heuristics(plan)
+    assert found["embodiment"].value["end_effector"] == "robotiq_2f_85"
+    assert found["rate_hz"].value == 15
+    assert found["streams.observation.images.exterior_1_left"].value == {
+        "location": "exterior",
+        "role": "agentview",
+    }
+    assert found["streams.observation.images.wrist_left"].value == {"location": "wrist"}
+    assert (
+        found["streams.action"].value["groups"][1]["gripper"] == "binary_0_1_open_low"
+    )
+    assert "joint_velocity" in found["streams.action"].basis
+
+    # Confirming all suggestions produces a valid curated card and OCI end_effector annotation.
+    answers = {
+        "embodiment": found["embodiment"].value,
+        "rate_hz": found["rate_hz"].value,
+        "streams": {
+            "observation.images.exterior_1_left": found[
+                "streams.observation.images.exterior_1_left"
+            ].value,
+            "observation.images.wrist_left": found[
+                "streams.observation.images.wrist_left"
+            ].value,
+            "observation.state": found["streams.observation.state"].value,
+            "action": found["streams.action"].value,
+        },
+    }
+    built = build_curated_card(droid_artifact, answers, kind="checkpoint")
+    assert _semantic(built.validation)["status"] == "pass"
+    assert built.contract["embodiment"]["end_effector"] == "robotiq_2f_85"
+
+    curated_evidence = ArtifactEvidence(
+        documents={**droid_artifact.documents, "README.md": built.card_text},
+        file_listing=droid_artifact.file_listing,
+        file_listing_complete=True,
+    )
+    ann = export_oci_annotations(curated_evidence)
+    assert ann["io.github.open-physical-ai.embodiment_end_effector"] == "robotiq_2f_85"
+    assert ann["io.github.open-physical-ai.rate_hz"] == "15"
+    assert ann["io.github.open-physical-ai.action_mode"] == "absolute"
