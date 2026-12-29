@@ -72,6 +72,7 @@ _TOP_KEYS = (
 _EMBODIMENT_KEYS = (
     "platform",
     "variant",
+    "end_effector",
     "morphology",
     "symbol_namespace",
     "kinematics_ref",
@@ -659,6 +660,9 @@ def _embodiment(findings, value, source):
     return Embodiment(
         platform=_text_value(findings, value.get("platform"), _ptr(source, "platform")),
         variant=_text_value(findings, value.get("variant"), _ptr(source, "variant")),
+        end_effector=_text_value(
+            findings, value.get("end_effector"), _ptr(source, "end_effector")
+        ),
         morphology=_enum(
             findings, value.get("morphology"), Morphology, _ptr(source, "morphology")
         ),
@@ -1054,7 +1058,13 @@ def render_contract_overlay(descriptor, *, native=None):
     if merged_embodiment is not None:
         native_embodiment = native.embodiment if native is not None else None
         block = {}
-        for key in ("platform", "variant", "morphology", "symbol_namespace"):
+        for key in (
+            "platform",
+            "variant",
+            "end_effector",
+            "morphology",
+            "symbol_namespace",
+        ):
             value = getattr(merged_embodiment, key)
             if value is None:
                 continue

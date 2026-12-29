@@ -473,6 +473,7 @@ def _export_oci_annotations(
 
     if descriptor.embodiment is not None:
         put("embodiment_platform", descriptor.embodiment.platform)
+        put("embodiment_end_effector", descriptor.embodiment.end_effector)
         put("embodiment_morphology", descriptor.embodiment.morphology)
     put("rate_hz", _uniform_rate_hz(descriptor))
 

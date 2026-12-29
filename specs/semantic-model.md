@@ -191,7 +191,7 @@ Semantic properties follow a three-level inheritance chain: `VectorStream` -> `C
 | `unit` | `enum \| null` | `rad`, `deg`, `m`, `rad/s`, `m/s`, `N`, `N*m`, `m/s^2`, `normalized`, `dimensionless`. |
 | `mode` | `absolute \| delta \| delta_chunk_start \| offset_default \| relative_frame \| null` | Reference mode (`delta` = delta from current state; `offset_default` = `action * scale + default_angles`). |
 | `orientation` | `quaternion_xyzw \| quaternion_wxyz \| euler_xyz \| euler_zyx \| rot6d \| rotvec \| axis_angle \| null` | Required when `quantity` is rotational. |
-| `gripper` | `continuous_0_1_open_high \| continuous_0_1_open_low \| binary_neg1_pos1_open_high \| binary_neg1_pos1_open_low \| width_meters \| null` | Required for gripper channels. |
+| `gripper` | `continuous_0_1_open_high \| continuous_0_1_open_low \| binary_0_1_open_high \| binary_0_1_open_low \| binary_neg1_pos1_open_high \| binary_neg1_pos1_open_low \| width_meters \| null` | Required for gripper channels (`binary_0_1_open_low`: `0`/<=0.5 open, `1`/>0.5 closed, as used by DROID/Robotiq). |
 | `sign` | `1 \| -1 \| null` | Axis polarity relative to kinematic definition. |
 | `bounds` | `[float, float] \| null` | Physical or normalized `[min, max]` bounds. |
 | `active` | `bool` | Defaults to `true`. `false` marks masked, locked, or padded dimensions (such as masked wrists in G1 23-DoF configs). |
@@ -265,9 +265,10 @@ Links ML streams to an authoritative external robot or scene description without
 
 | Field | Type | Description |
 | --- | --- | --- |
-| `platform` | `string \| null` | Platform family (`franka_panda`, `aloha`, `unitree_g1`). |
-| `variant` | `string \| null` | Hardware or DoF variant (`libero_panda`, `aloha_static`, `g1_29dof_dex3`, `g1_23dof`). |
-| `morphology` | `single_arm \| bimanual \| humanoid_wbc \| null` | Kinematic class (additive enum). |
+| `platform` | `string \| null` | Platform family (`franka_panda`, `kinova_gen3`, `aloha`, `unitree_g1`). |
+| `variant` | `string \| null` | Hardware or DoF variant (`libero_panda`, `droid_fr3`, `aloha_static`, `g1_29dof_dex3`, `g1_23dof`). |
+| `end_effector` | `string \| null` | Attached end-effector or tool (`franka_hand`, `robotiq_2f_85`, `dex3_hand`, or `"none"` when the embodiment physically carries no end-effector, such as a mobile base or locomotion-only humanoid). `null` means undeclared. |
+| `morphology` | `single_arm \| bimanual \| humanoid_wbc \| mobile_base \| null` | Kinematic class (additive enum). |
 | `symbol_namespace` | `string \| null` | Naming scheme for `Channel.symbol` (`urdf_snake_case`, `unitree_sdk_camel`, `isaaclab_g1`). Blocks accidental string matches across incompatible joint vocabularies for the same robot. |
 | `kinematics_ref` | `{uri, revision?, format: urdf \| mjcf \| openusd \| sdf} \| null` | Opaque reference to the authoritative physical description. |
 | `scene_ref` | `{uri, revision?, format: openusd \| sdf} \| null` | Optional scene description establishing world-fixed sensor placement. |

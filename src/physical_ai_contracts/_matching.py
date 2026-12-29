@@ -8,6 +8,7 @@ from :mod:`physical_ai_contracts._model` only; it never touches transport or
 native file layouts.
 """
 
+import math
 from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
 
@@ -632,8 +633,40 @@ def _compare_streams(producer, consumer, producer_embodiment, consumer_embodimen
             comparison, producer, consumer, producer_embodiment, consumer_embodiment
         )
     _compare_frame_and_axis(comparison, producer, consumer)
+    _compare_temporal(comparison, producer, consumer)
     _compare_normalization(comparison, producer, consumer)
     return comparison.result()
+
+
+def _compare_temporal(comparison, producer, consumer):
+    """Compare declared control/sampling rate across bound streams.
+
+    Two conflicting declared rates always fail ``incompatible``. When a
+    command-receiving consumer (``intent == "command"`` or
+    ``role == "control_target"``) declares ``rate_hz`` and the producer omits
+    it, compatibility stays ``unknown`` rather than assuming matching cadence.
+    """
+    p_temp = getattr(producer, "temporal", None)
+    c_temp = getattr(consumer, "temporal", None)
+    p_rate = p_temp.rate_hz if p_temp is not None else None
+    c_rate = c_temp.rate_hz if c_temp is not None else None
+    if p_rate is not None and c_rate is not None:
+        if not math.isclose(float(p_rate), float(c_rate), rel_tol=1e-6, abs_tol=1e-9):
+            comparison.record(
+                "incompatible",
+                issue=f"rate_hz {p_rate:g} Hz vs {c_rate:g} Hz",
+            )
+    elif c_rate is not None and (
+        getattr(consumer, "intent", None) == "command"
+        or getattr(consumer, "role", None) == "control_target"
+    ):
+        comparison.record(
+            "unknown",
+            issue=(
+                f"rate_hz is undeclared on the producer "
+                f"(consumer expects {c_rate:g} Hz)"
+            ),
+        )
 
 
 # --- §4.1 binding resolution --------------------------------------------------
@@ -1378,6 +1411,18 @@ def check_descriptors(producer, consumer, *, explicit_map=None):
         raise TypeError(
             f"Unsupported descriptor pair: {type(producer).__name__} -> "
             f"{type(consumer).__name__}."
+        )
+    p_ee = producer.embodiment.end_effector if producer.embodiment else None
+    c_ee = consumer.embodiment.end_effector if consumer.embodiment else None
+    if p_ee is not None and c_ee is not None and p_ee != c_ee:
+        findings.append(
+            Finding(
+                "fail",
+                "embodiment_end_effector_mismatch",
+                "embodiment.end_effector",
+                f"Declared end-effector {p_ee!r} does not match {c_ee!r}",
+                detail="Both descriptors declare incompatible end-effector hardware.",
+            )
         )
     outcome = _worst(*(report.outcome for report in reports))
     if any(finding.status == "fail" for finding in findings):
