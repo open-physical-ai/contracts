@@ -100,9 +100,10 @@ Entries in `config.json#/input_features` map to `ModelDescriptor.inputs`; entrie
 physical_ai_contract:
   schema_version: "0.1.0"
   embodiment:
-    platform: string              # franka_panda | aloha | unitree_g1 | ...
-    variant: string               # libero_panda | aloha_static | g1_29dof_dex3 | ...
-    morphology: single_arm | bimanual | humanoid_wbc
+    platform: string              # franka_panda | kinova_gen3 | aloha | unitree_g1 | ...
+    variant: string               # libero_panda | droid_fr3 | aloha_static | g1_29dof_dex3 | ...
+    end_effector: string          # optional: franka_hand | robotiq_2f_85 | dex3_hand | none
+    morphology: single_arm | bimanual | humanoid_wbc | mobile_base
     symbol_namespace: string      # optional: urdf_snake_case | unitree_sdk_camel | isaaclab_g1
     kinematics_ref:               # optional
       uri: string
@@ -394,6 +395,39 @@ physical_ai_contract:
         - {name: right_hand, location: hand, side: right, indices: "21..27"}
   constraints:
     - {kind: sensor_group, group_id: head_stereo, streams: [observation.images.cam_left_high, observation.images.cam_right_high]}
+```
+
+### 5.4 DROID Absolute Joint-Position Checkpoint (`franka_panda` + `robotiq_2f_85`, Single-Arm)
+
+DROID datasets (such as `lerobot/droid_1.0.1`, `fps: 15`, `robot_type: "Franka"`) and DROID checkpoints share the same `float32[8]` state width as LIBERO on a Franka arm, but carry 7 arm joint positions (`rad`) + 1 Robotiq 2F-85 gripper channel instead of Cartesian end-effector pose. Declaring `end_effector: robotiq_2f_85`, `rate_hz: 15`, and explicit `joint_position` + `binary_0_1_open_low` action groups separates DROID from LIBERO and separates joint-position checkpoints from joint-velocity checkpoints:
+
+```yaml
+physical_ai_contract:
+  schema_version: "0.1.0"
+  embodiment:
+    platform: franka_panda
+    variant: droid_fr3
+    end_effector: robotiq_2f_85
+    morphology: single_arm
+  rate_hz: 15
+  streams:
+    observation.images.exterior_1_left:
+      location: exterior
+      role: agentview
+    observation.images.wrist_left:
+      location: wrist
+    observation.state:
+      role: proprioception
+      mode: absolute
+      groups:
+        - {name: arm_joints, indices: "0..6", quantity: joint_position, unit: rad}
+        - {name: gripper, indices: [7], quantity: gripper_opening, unit: normalized, gripper: continuous_0_1_open_low}
+    action:
+      role: control_target
+      mode: absolute
+      groups:
+        - {name: arm_joints, indices: "0..6", quantity: joint_position, unit: rad}
+        - {name: gripper, indices: [7], quantity: gripper_opening, unit: normalized, gripper: binary_0_1_open_low}
 ```
 
 ---

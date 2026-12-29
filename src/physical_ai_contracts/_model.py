@@ -182,6 +182,8 @@ GripperConvention = frozenset(
     {
         "continuous_0_1_open_high",
         "continuous_0_1_open_low",
+        "binary_0_1_open_high",
+        "binary_0_1_open_low",
         "binary_neg1_pos1_open_high",
         "binary_neg1_pos1_open_low",
         "width_meters",
@@ -296,6 +298,7 @@ class Embodiment(_JsonMixin):
 
     platform: str | None = None
     variant: str | None = None
+    end_effector: str | None = None
     morphology: str | None = None
     symbol_namespace: str | None = None
     kinematics_ref: AssetRef | None = None

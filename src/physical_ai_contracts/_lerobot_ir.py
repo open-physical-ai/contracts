@@ -239,6 +239,7 @@ def _merge_embodiment(native_embodiment, overlay, provenance):
             for name in (
                 "platform",
                 "variant",
+                "end_effector",
                 "morphology",
                 "symbol_namespace",
                 "kinematics_ref",

@@ -45,6 +45,7 @@ A field belongs in this binding only when it satisfies all four rules:
 | `validation_status` | All | `pass` \| `fail` \| `unknown` | Overall artifact validation status. |
 | `normalization_status` | Checkpoint | `pass` \| `fail` \| `unknown` \| `not_applicable` | `normalization_stats` validation check status. |
 | `embodiment_platform` | All | Platform identifier (e.g. `franka_panda`, `aloha`, `unitree_g1`) | Declared `embodiment.platform` (native `robot_type` or curated overlay). |
+| `embodiment_end_effector` | All | End-effector identifier (e.g. `franka_hand`, `robotiq_2f_85`, `dex3_hand`, `none`) | Declared `embodiment.end_effector` (curated overlay). |
 | `embodiment_morphology` | All | `single_arm` \| `bimanual` \| `humanoid_wbc` \| `mobile_base` | Declared `embodiment.morphology` (curated overlay). |
 | `rate_hz` | All | Compact decimal string (e.g. `10`, `50`, `20.5`) | Uniform declared `Temporal.rate_hz` across timed streams (native `fps` or curated overlay). |
 | `state_shape` | All | `x`-joined positive ints (e.g. `8`, `2x8`) | Declared `observation.state` stream shape. |
