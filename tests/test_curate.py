@@ -1528,6 +1528,10 @@ def test_droid_describe_curate_and_oci_export_end_effector_and_binary_gripper():
                 "type": "VISUAL",
                 "shape": [3, 224, 224],
             },
+            "observation.images.exterior_2_left": {
+                "type": "VISUAL",
+                "shape": [3, 224, 224],
+            },
             "observation.images.wrist_left": {
                 "type": "VISUAL",
                 "shape": [3, 224, 224],
@@ -1583,6 +1587,9 @@ def test_droid_describe_curate_and_oci_export_end_effector_and_binary_gripper():
     assert found["streams.observation.images.exterior_1_left"].value == {
         "location": "exterior",
         "role": "agentview",
+    }
+    assert found["streams.observation.images.exterior_2_left"].value == {
+        "location": "exterior",
     }
     assert found["streams.observation.images.wrist_left"].value == {"location": "wrist"}
     assert (
