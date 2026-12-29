@@ -37,10 +37,10 @@ pipelines.
 
 ## Quick Start (`paitool`)
 
-Install `paitool` with Hugging Face support using [uv](https://docs.astral.sh/uv/getting-started/installation/) from the [v0.0.3 GitHub release](https://github.com/open-physical-ai/contracts/releases/tag/v0.0.3):
+Install `paitool` with Hugging Face support using [uv](https://docs.astral.sh/uv/getting-started/installation/) from the [v0.0.4 GitHub release](https://github.com/open-physical-ai/contracts/releases/tag/v0.0.4):
 
 ```sh
-WHEEL=https://github.com/open-physical-ai/contracts/releases/download/v0.0.3/physical_ai_contracts-0.0.3-py3-none-any.whl
+WHEEL=https://github.com/open-physical-ai/contracts/releases/download/v0.0.4/physical_ai_contracts-0.0.4-py3-none-any.whl
 
 uv tool install "physical-ai-contracts[hf] @ $WHEEL"
 ```
