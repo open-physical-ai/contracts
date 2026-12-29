@@ -48,6 +48,22 @@ that read them should pin an exact package version and check the
 producing `library_version`. Consumers that only gate on
 `status == "fail"` need no per-release changes.
 
+### Check families (`check_id`) vs. finding codes
+
+Reports expose two identifier layers:
+
+- **`check["check_id"]`** names the coarse check family (for example,
+  `artifact_metadata`, `normalization_stats`, `semantic_contract`,
+  `loader_expectation`, `reported_load`, `benchmark_requirements`,
+  `exchange`, `advertised`). Adapters that need a coarse error category or
+  routing key (such as an evaluation harness's `message_code`) should use
+  `check_id` rather than branching on granular finding codes.
+- **`finding["code"]`** names the specific diagnostic inside a check (for
+  example, `normalization_stats_missing` or `loader_capability_unsupported`).
+  The full catalog for the current release lives in
+  [Finding codes reference](finding-codes.md) (non-normative and
+  version-scoped).
+
 Worked gating policy (the evaluation-adapter pattern):
 
 - `unknown` warns and is recorded; it does not block.
